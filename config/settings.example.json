@@ -1,0 +1,30 @@
+{
+  "business": {
+    "name": "Northstar Operator",
+    "owner": "Alex Rivera",
+    "fictionalNotice": "All owner, business, prospect, and mail records are fictional sandbox data."
+  },
+  "runtime": {
+    "mode": "mock",
+    "databasePath": "./data/operator.db",
+    "tracesDir": "./traces",
+    "weeklyMemoryDir": "./memory/weekly",
+    "killSwitchFile": "./data/KILL_SWITCH",
+    "sandboxOnly": true
+  },
+  "budgets": {
+    "maxDailyCostUsd": 5.0,
+    "maxTokensPerStep": 4000,
+    "maxTurnsPerRun": 8
+  },
+  "provider": {
+    "name": "openrouter",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "defaultModel": "google/gemini-2.5-flash",
+    "apiKeyEnvVar": "OPENROUTER_API_KEY"
+  },
+  "simhours": {
+    "status": "not_configured_pending_friday_contract",
+    "note": "Do not populate endpoint URLs, tool names, or auth headers until the Friday Market Week contract is inspected live."
+  }
+}

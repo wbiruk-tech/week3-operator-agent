@@ -1,0 +1,25 @@
+# Environment & secrets — never commit real keys
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local runtime state & databases
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+data/
+logs/
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
