@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/test/foundation.test.js dist/test/registries.test.js dist/test/executor.test.js dist/test/policy.test.js",
+    "test": "npm run build && node --test dist/test/foundation.test.js dist/test/registries.test.js dist/test/executor.test.js dist/test/policy.test.js dist/test/persistence.test.js",
     "verify:evidence": "npm run build && node dist/scripts/verify_evidence.js",
     "start": "node dist/src/index.js"
   },
