@@ -299,8 +299,10 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
       strictest(acc, 'never', 'R07', 'Cannot submit pilot order without explicit prospect acceptance.');
     } else if (owner.approvalLimits.pilotOrderApprovalRequired && !prospect.hasApprovedPilotOrder) {
       strictest(acc, 'wait_for_owner', 'R07', 'Pilot order requires recorded owner approval.');
-    } else {
-      strictest(acc, 'act_and_notify', 'R07', 'Pilot accepted and owner approval recorded; submit and notify.');
+    } else if (acc.ruleIds.length === 0 && TIER_STRICTNESS[acc.tier] <= TIER_STRICTNESS.wait_for_owner) {
+      acc.tier = 'act_and_notify';
+      acc.ruleIds.push('R07');
+      acc.reasons.push('[R07] Pilot accepted and owner approval recorded; submit and notify.');
     }
   }
 
