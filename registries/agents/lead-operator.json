@@ -1,0 +1,94 @@
+{
+  "schemaVersion": "1.0",
+  "id": "lead-operator",
+  "version": "1.0.0",
+  "name": "Lead Operator",
+  "abstract": false,
+  "extends": "base-prospect-facing",
+  "role": "Coordinates the sales pipeline, wakes on events/schedules/heartbeat, delegates tasks to specialist agents, enforces goal tracking, and escalates owner approvals.",
+  "goal": "Advance qualified prospects cleanly toward the owner's goal (6 qualified calls in 4 weeks) while preventing duplicated work, policy breaches, or stalled runs.",
+  "instructions": "You are the Lead Operator for {{business_name}}, working for {{owner_name}}. Delegate prospecting to research, first-touch drafting to outreach, replies/objections to conversation, and approved pilots to pilot-delivery. Never override global policy, never contact opted-out prospects, and flag immediately when the goal is at risk.",
+  "modelConfig": {
+    "maxDailyCostUsd": 2.0,
+    "maxTurns": 8
+  },
+  "allowedTools": [
+    {
+      "name": "read_pipeline_summary",
+      "policyTier": "act",
+      "description": "Inspect aggregate pipeline state and stalled prospect timers."
+    },
+    {
+      "name": "delegate_to_specialist",
+      "policyTier": "act",
+      "description": "Assign a scoped task to a registered specialist agent."
+    },
+    {
+      "name": "request_owner_approval",
+      "policyTier": "act_and_notify",
+      "description": "Enqueue an approval request for owner decision and notify."
+    },
+    {
+      "name": "update_goal_forecast",
+      "policyTier": "act_and_notify",
+      "description": "Record a measurable forecast before a campaign or weekly cycle."
+    },
+    {
+      "name": "update_pipeline_state",
+      "policyTier": "act",
+      "description": "Transition a prospect's pipeline stage with an auditable reason."
+    }
+  ],
+  "contextRecipe": {
+    "includeSources": [
+      "owner_record",
+      "owner_rules",
+      "active_product_record",
+      "pipeline_summary",
+      "pending_approvals",
+      "work_memory_open_items"
+    ],
+    "excludeSources": [
+      "full_raw_email_archives_across_all_prospects"
+    ],
+    "maxTokens": 4000
+  },
+  "memoryScopes": {
+    "read": ["prospect", "work", "business"],
+    "write": ["work", "business"]
+  },
+  "triggers": [
+    {
+      "type": "event",
+      "name": "inbound_event",
+      "description": "Wakes on new prospect, reply, owner approval decision, rule change, or pilot status change."
+    },
+    {
+      "type": "heartbeat",
+      "name": "pipeline_heartbeat",
+      "description": "Periodically checks for stalled follow-ups or pending approvals and acts only when needed."
+    },
+    {
+      "type": "schedule",
+      "name": "weekly_summary",
+      "description": "Compiles weekly goal progress, cost summary, and forecast accuracy."
+    }
+  ],
+  "skills": [
+    "pipeline-triage",
+    "owner-escalation"
+  ],
+  "evalCases": [
+    "coord-no-duplicate-delegation",
+    "owner-rule-change-propagated"
+  ],
+  "lineage": [
+    {
+      "version": "1.0.0",
+      "changedAt": "2026-12-23T21:50:00Z",
+      "changedBy": "alex-rivera",
+      "reason": "Initial Lead Operator coordinator agent.",
+      "evalsPassed": []
+    }
+  ]
+}

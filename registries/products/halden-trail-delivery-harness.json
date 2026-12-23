@@ -1,0 +1,149 @@
+{
+  "schemaVersion": "1.0",
+  "id": "halden-trail-delivery-harness",
+  "version": "1.0.0",
+  "name": "Halden Trail Delivery Harness",
+  "status": "development_candidate",
+  "ownerId": "alex-rivera",
+  "servingAgents": [
+    "lead-operator",
+    "research",
+    "outreach",
+    "conversation",
+    "pilot-delivery"
+  ],
+  "targetCustomer": "Small software teams (5-35 engineers) with a backlog of well-scoped changes who want a repeatable spec-to-verified-build pilot workflow.",
+  "problem": "Small teams struggle to turn scoped product specifications into tested, versioned changes without interrupting core engineers on boilerplate implementation and release checks.",
+  "expectedOutcome": "A candidate automated delivery workflow that accepts orders over Factory Contract v1, runs discovery and build stages, and routes deliveries to health-checked releases. Live production delivery is NOT yet verified.",
+  "fitSignals": [
+    "Maintains a backlog of small, well-scoped Node.js or TypeScript changes",
+    "Has an engineer available to review specifications and pilot outputs",
+    "Values explicit release checks, audit logs, and documented limitations"
+  ],
+  "pricing": {
+    "unit": "paid_pilot_and_accepted_change",
+    "pilotPriceUsd": 1500,
+    "recurringPriceUsd": 500,
+    "currency": "USD",
+    "approvedDiscounts": [
+      {
+        "id": "owner-discretion-pilot",
+        "description": "Any discount requires explicit owner approval; default autonomous limit is 0%.",
+        "maxPercent": 20,
+        "requiresApproval": true
+      }
+    ],
+    "fictionalProposal": true,
+    "notes": "Fictional Week 3 sandbox pricing only. Product is a development candidate, not commercially sold."
+  },
+  "claims": [
+    {
+      "id": "HT-C01",
+      "statement": "Implements an authenticated Factory Contract v1 Streamable HTTP MCP front door in source with describe, submit_order, order_status, and deliver tools plus /health and /ready probes.",
+      "status": "supported",
+      "evidenceRefs": [
+        "src/front_door.ts",
+        "src/factory_tools.ts",
+        "DESIGN.md"
+      ],
+      "measuredAt": "2026-12-23T21:05:00Z",
+      "notes": "Verified by read-only source inspection; live MCP integration test was not re-run in Week 2 consolidated candidate."
+    },
+    {
+      "id": "HT-C02",
+      "statement": "Persists delivery responses in a dedicated SQLite delivery_idempotency table separate from Relay/order request IDs.",
+      "status": "supported",
+      "evidenceRefs": [
+        "src/db_manager.ts",
+        "src/factory_tools.ts",
+        "DESIGN.md"
+      ],
+      "measuredAt": "2026-12-23T21:05:00Z",
+      "notes": "Verified by read-only source inspection. Does not guarantee external exactly-once business effects if the downstream product fails to deduplicate."
+    },
+    {
+      "id": "HT-C03",
+      "statement": "Health-gated promotion requiring HTTP 200 on both /health and /ready and retaining prior runtime on callback failure is implemented in source.",
+      "status": "partially_supported",
+      "evidenceRefs": [
+        "CLAIMS.md",
+        "RESULTS.md",
+        "COMPLETION_STATUS.md"
+      ],
+      "measuredAt": "2026-12-23T21:05:00Z",
+      "notes": "Week 2 RESULTS.md reports a dependency-free sandbox-local smoke check passed, but Docker mode and live SimHours release promotion remain unverified."
+    },
+    {
+      "id": "HT-C04",
+      "statement": "Consolidated candidate passes full npm test, npm run typecheck, Docker build, and live SimHours Friday delivery.",
+      "status": "unverified",
+      "evidenceRefs": [
+        "README.md",
+        "RESULTS.md",
+        "RELEASES.md"
+      ],
+      "measuredAt": null,
+      "notes": "NOT supported. Week 2 README.md, RESULTS.md, and RELEASES.md explicitly state no fresh npm test/typecheck or verified SimHours release exists for the consolidated candidate."
+    }
+  ],
+  "limitations": [
+    "Development candidate only — NOT a verified production service or verified Week 2 Friday submission.",
+    "Does NOT include a sealed independent business-rule examiner; the current gate checks package and builder-authored tests only.",
+    "Does NOT guarantee external exactly-once business effects without idempotent deduplication inside the generated product.",
+    "Live model-gateway budget enforcement and measured provider cost attribution are unverified.",
+    "Not tested on non-Node stacks (e.g., Python, Rust, Java, mobile apps) or live production money movement."
+  ],
+  "knownGaps": [
+    "No fresh passing npm test or npm run typecheck on the consolidated Week 2 candidate (per RESULTS.md).",
+    "No verified live SimHours run, release record, or remote Git push (per RELEASES.md and CLAIMS.md).",
+    "Change orders still edit the mutable build workspace rather than an isolated candidate git worktree (per DESIGN.md).",
+    "Docker local build/runtime mode is unverified in the consolidated candidate workspace (per RESULTS.md)."
+  ],
+  "evidenceRepoRootEnvVar": "WEEK2_HARNESS_PATH",
+  "deliveryChannel": {
+    "type": "factory_contract_v1",
+    "contractVersion": "1",
+    "endpointEnvVar": "HALDEN_FACTORY_MCP_URL",
+    "supportedTools": [
+      "describe",
+      "submit_order",
+      "order_status",
+      "deliver"
+    ],
+    "verified": false,
+    "notes": "Tool names match read-only inspection of Week 2 src/front_door.ts and src/factory_tools.ts. Live endpoint connectivity is NOT verified."
+  },
+  "capacity": {
+    "maxConcurrentPilots": 1,
+    "leadTimeDays": 7
+  },
+  "objections": [
+    {
+      "objection": "Who reviews the code and verifies business rules?",
+      "response": "Your team must review the output. Today the harness only runs a package/test gate over builder-authored tests; an independent sealed examiner is a documented gap, not yet built.",
+      "evidenceRefs": [
+        "DESIGN.md",
+        "CLAIMS.md",
+        "COMPLETION_STATUS.md"
+      ]
+    },
+    {
+      "objection": "Has this passed live production traffic?",
+      "response": "No. It is a development candidate with local/synthetic checks documented in RESULTS.md and no verified live SimHours release in RELEASES.md.",
+      "evidenceRefs": [
+        "RESULTS.md",
+        "RELEASES.md",
+        "README.md"
+      ]
+    }
+  ],
+  "lineage": [
+    {
+      "version": "1.0.0",
+      "changedAt": "2026-12-23T21:50:00Z",
+      "changedBy": "alex-rivera",
+      "reason": "Registered Week 2 Halden Trail Delivery Harness honestly as Product 1 (development candidate) citing read-only Week 2 repository evidence.",
+      "evalsPassed": []
+    }
+  ]
+}

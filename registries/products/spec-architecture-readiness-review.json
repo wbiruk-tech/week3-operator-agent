@@ -1,0 +1,100 @@
+{
+  "schemaVersion": "1.0",
+  "id": "spec-architecture-readiness-review",
+  "version": "1.0.0",
+  "name": "Spec & Architecture Readiness Review",
+  "status": "sandbox_active",
+  "ownerId": "alex-rivera",
+  "servingAgents": [
+    "lead-operator",
+    "research",
+    "outreach",
+    "conversation",
+    "pilot-delivery"
+  ],
+  "targetCustomer": "Small engineering teams preparing to adopt automated coding workflows who want a short written review of specifications, boundaries, and verification gaps before committing to a pilot.",
+  "problem": "Teams often hand vague tickets or undocumented constraints to coding agents, leading to rework, missing edge cases, and unmeasurable outcomes.",
+  "expectedOutcome": "A written readiness memo (scope boundaries, missing requirements checklist, proposed verification checks, and explicit risk register) delivered asynchronously within 5 simulated days.",
+  "fitSignals": [
+    "Has 1-3 upcoming feature specs or backlog items planned for automation",
+    "Wants a low-commitment diagnostic before building or buying a delivery harness",
+    "Accepts written async review rather than embedded engineering support"
+  ],
+  "pricing": {
+    "unit": "fixed_scope_review",
+    "pilotPriceUsd": 450,
+    "recurringPriceUsd": null,
+    "currency": "USD",
+    "approvedDiscounts": [
+      {
+        "id": "owner-discretion-review",
+        "description": "Any discount requires explicit owner approval; default autonomous limit is 0%.",
+        "maxPercent": 15,
+        "requiresApproval": true
+      }
+    ],
+    "fictionalProposal": true,
+    "notes": "Fictional Week 3 Product 2 added strictly as registry JSON data to prove extensibility without new specialist agents or executor code."
+  },
+  "claims": [
+    {
+      "id": "SAR-C01",
+      "statement": "Product 2 is registered through the Product Registry JSON schema only and served by the same Lead and specialist agent records as Product 1.",
+      "status": "supported",
+      "evidenceRefs": [
+        "registries/products/spec-architecture-readiness-review.json",
+        "test/registries.test.ts"
+      ],
+      "measuredAt": "2026-12-23T21:50:00Z",
+      "notes": "Architectural extensibility claim verified by Stage 2 registry tests."
+    },
+    {
+      "id": "SAR-C02",
+      "statement": "Fixed-scope readiness review guarantees zero bugs or specific velocity gains after adoption.",
+      "status": "unverified",
+      "evidenceRefs": [],
+      "measuredAt": null,
+      "notes": "Forbidden claim. No customer velocity or defect-reduction study exists."
+    }
+  ],
+  "limitations": [
+    "Fictional sandbox offer with no real commercial deliveries or customer testimonials.",
+    "Advisory written memo only — does NOT write, deploy, or maintain production code.",
+    "Does NOT replace security audits, legal compliance review, or penetration testing."
+  ],
+  "knownGaps": [
+    "No real completed client review templates or historical turnaround benchmarks exist yet."
+  ],
+  "deliveryChannel": {
+    "type": "manual_review_service",
+    "contractVersion": "1",
+    "supportedTools": [
+      "submit_review_intake",
+      "check_review_status"
+    ],
+    "verified": false,
+    "notes": "Simulated manual review intake queue for local sandbox testing only."
+  },
+  "capacity": {
+    "maxConcurrentPilots": 3,
+    "leadTimeDays": 5
+  },
+  "objections": [
+    {
+      "objection": "Will you implement the changes after the review?",
+      "response": "No. This review is a written readiness memo only. Implementation would require a separate scope or a future verified delivery product.",
+      "evidenceRefs": [
+        "registries/products/spec-architecture-readiness-review.json"
+      ]
+    }
+  ],
+  "lineage": [
+    {
+      "version": "1.0.0",
+      "changedAt": "2026-12-23T21:50:00Z",
+      "changedBy": "alex-rivera",
+      "reason": "Added Product 2 purely via registry JSON to prove no new specialist or executor code is required.",
+      "evalsPassed": []
+    }
+  ]
+}

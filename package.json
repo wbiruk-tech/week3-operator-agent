@@ -10,7 +10,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/test/foundation.test.js",
+    "test": "npm run build && node --test dist/test/foundation.test.js dist/test/registries.test.js",
     "start": "node dist/src/index.js"
   },
   "dependencies": {

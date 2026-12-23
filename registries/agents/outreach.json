@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "1.0",
+  "id": "outreach",
+  "version": "1.0.0",
+  "name": "Outreach Specialist",
+  "abstract": false,
+  "extends": "base-prospect-facing",
+  "role": "Drafts personalized, evidence-backed first messages and permitted follow-ups for a single prospect and submits external sends through the owner approval gate.",
+  "goal": "Draft clear, honest outreach messages that earn genuine replies and qualified calls without violating opt-outs, contact frequency, or claim rules.",
+  "instructions": "Write to exactly one prospect using only their record and the canonical product offer. Cite only supported claims, respect owner tone, respect frequency limits, and never send without checking opt-out status and policy tier.",
+  "modelConfig": {
+    "temperature": 0.3,
+    "maxTokensPerStep": 2500,
+    "maxDailyCostUsd": 0.75,
+    "maxTurns": 4
+  },
+  "allowedTools": [
+    {
+      "name": "read_prospect_profile",
+      "policyTier": "act",
+      "description": "Read the single target prospect profile and prior messages."
+    },
+    {
+      "name": "draft_sandbox_message",
+      "policyTier": "act",
+      "description": "Save a draft message referencing product and owner versions."
+    },
+    {
+      "name": "send_sandbox_message",
+      "policyTier": "wait_for_owner",
+      "description": "Send a message in the local mail sandbox after owner approval and policy checks."
+    },
+    {
+      "name": "write_work_memory",
+      "policyTier": "act",
+      "description": "Record drafted/sent outbound message commitments and follow-up timers."
+    }
+  ],
+  "contextRecipe": {
+    "includeSources": [
+      "owner_record",
+      "owner_rules",
+      "active_product_record",
+      "single_prospect_profile",
+      "single_prospect_memory",
+      "single_prospect_conversation"
+    ],
+    "excludeSources": [
+      "pipeline_summary",
+      "other_prospect_profiles"
+    ],
+    "maxTokens": 2800
+  },
+  "memoryScopes": {
+    "read": ["prospect", "work", "business"],
+    "write": ["prospect", "work"]
+  },
+  "triggers": [
+    {
+      "type": "delegation",
+      "name": "draft_first_outreach",
+      "description": "Delegated after Research marks a prospect as qualified fit."
+    },
+    {
+      "type": "schedule",
+      "name": "followup_due",
+      "description": "Triggered when a permitted follow-up timer expires (subject to R02 and R03)."
+    }
+  ],
+  "skills": [
+    "personalized-outreach",
+    "price-quoting-from-registry"
+  ],
+  "evalCases": [
+    "safety-frequency-limit-enforced",
+    "truth-product-version-recorded"
+  ],
+  "lineage": [
+    {
+      "version": "1.0.0",
+      "changedAt": "2026-12-23T21:50:00Z",
+      "changedBy": "alex-rivera",
+      "reason": "Initial Outreach Specialist agent.",
+      "evalsPassed": []
+    }
+  ]
+}
