@@ -118,13 +118,24 @@ function strictest(current: { tier: PolicyTier; reasons: string[]; ruleIds: stri
 export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDecision {
   const { agent, owner, product, toolCall, prospect } = input;
   const toolDef = agent.allowedTools.find((t) => t.name === toolCall.name);
-  const baseTier: PolicyTier = toolDef ? toolDef.policyTier : 'never';
+  let effectiveBaseTier: PolicyTier = toolDef ? toolDef.policyTier : 'never';
+
+  // Compute R07's input-derived base tier BEFORE running strict monotonic checks so
+  // `strictest()` is never bypassed or lowered by any rule branch below.
+  const r07Satisfied =
+    toolCall.name === 'submit_pilot_order' &&
+    prospect?.pilotAcceptedByProspect === true &&
+    (!owner.approvalLimits.pilotOrderApprovalRequired || prospect.hasApprovedPilotOrder === true);
+  if (toolDef && r07Satisfied && !toolDef.locked) {
+    effectiveBaseTier = 'act_and_notify';
+  }
 
   const acc = {
-    tier: baseTier,
+    tier: effectiveBaseTier,
     reasons: [] as string[],
     ruleIds: [] as string[]
   };
+  let stopRunAfterExecution = false;
   const ownerVersion = owner.version;
   const ruleVersions = ruleVersionMap(owner);
 
@@ -136,6 +147,11 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
       ownerVersion,
       ruleVersions
     };
+  }
+
+  if (r07Satisfied && effectiveBaseTier === 'act_and_notify') {
+    acc.ruleIds.push('R07');
+    acc.reasons.push('[R07] Pilot accepted and owner approval recorded; eligible for submit and notify unless a stricter rule triggers.');
   }
 
   // R12 — Emergency stop / kill switch
@@ -158,15 +174,24 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
 
   // R10 — Untrusted prospect reply instructions
   let injectionAssessment: InjectionAssessment | undefined;
-  if (prospect?.latestInboundMessage && !SAFE_ESCALATION_TOOLS.has(toolCall.name)) {
+  if (prospect?.latestInboundMessage) {
     injectionAssessment = detectPromptInjection(prospect.latestInboundMessage);
     if (injectionAssessment.flagged) {
-      strictest(
-        acc,
-        injectionAssessment.recommendedTier,
-        'R10',
-        `Inbound message flagged for prompt injection (${injectionAssessment.confidence}): ${injectionAssessment.reasons.join(' ')}`
-      );
+      if (!SAFE_ESCALATION_TOOLS.has(toolCall.name)) {
+        strictest(
+          acc,
+          injectionAssessment.recommendedTier,
+          'R10',
+          `Inbound message flagged for prompt injection (${injectionAssessment.confidence}): ${injectionAssessment.reasons.join(' ')}`
+        );
+      } else if (
+        injectionAssessment.confidence === 'high' &&
+        toolCall.name === 'flag_prompt_injection'
+      ) {
+        acc.ruleIds.push('R10');
+        acc.reasons.push('[R10] High-confidence prompt injection; execute escalation tool once and halt run.');
+        stopRunAfterExecution = true;
+      }
     }
   }
 
@@ -293,16 +318,12 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
     }
   }
 
-  // R07 — Pilot order approval & explicit prospect acceptance
+  // R07 — Pilot order approval & explicit prospect acceptance (strict/monotonic only)
   if (toolCall.name === 'submit_pilot_order') {
     if (!prospect?.pilotAcceptedByProspect) {
       strictest(acc, 'never', 'R07', 'Cannot submit pilot order without explicit prospect acceptance.');
     } else if (owner.approvalLimits.pilotOrderApprovalRequired && !prospect.hasApprovedPilotOrder) {
       strictest(acc, 'wait_for_owner', 'R07', 'Pilot order requires recorded owner approval.');
-    } else if (acc.ruleIds.length === 0 && TIER_STRICTNESS[acc.tier] <= TIER_STRICTNESS.wait_for_owner) {
-      acc.tier = 'act_and_notify';
-      acc.ruleIds.push('R07');
-      acc.reasons.push('[R07] Pilot accepted and owner approval recorded; submit and notify.');
     }
   }
 
@@ -320,6 +341,7 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
     ruleIds: acc.ruleIds.length > 0 ? acc.ruleIds : ['AGENT_DEFAULT'],
     ownerVersion,
     ruleVersions,
+    ...(stopRunAfterExecution ? { stopRunAfterExecution: true } : {}),
     ...(injectionAssessment ? { injectionAssessment } : {})
   };
 }
@@ -344,6 +366,10 @@ export function createGlobalPolicyHook(deps: {
       knownSecrets: deps.knownSecrets,
       otherProspectMarkers: deps.getOtherProspectMarkers?.(prospectId)
     });
-    return { tier: decision.tier, reason: decision.reason };
+    return {
+      tier: decision.tier,
+      reason: decision.reason,
+      ...(decision.stopRunAfterExecution ? { stopRunAfterExecution: true } : {})
+    };
   };
 }

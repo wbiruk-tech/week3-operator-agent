@@ -7,6 +7,8 @@ import { ConversationMessage, ModelProvider, ProposedToolCall } from './provider
 export interface PolicyEvaluation {
   tier: PolicyTier;
   reason: string;
+  /** When true, executor runs this escalation tool once and terminates immediately as blocked_by_policy. */
+  stopRunAfterExecution?: boolean;
 }
 
 /**
@@ -838,6 +840,18 @@ export class AgentExecutor {
 
       if (policyResult.tier === 'act_and_notify' && this.deps.onNotify) {
         await this.deps.onNotify(traceEvent);
+      }
+
+      if (policyResult.stopRunAfterExecution) {
+        return {
+          runId: state.runId,
+          eventId: state.eventId,
+          status: 'blocked_by_policy',
+          turnsExecuted,
+          reason: `Escalation tool "${toolCall.name}" executed; run halted per policy.`,
+          accumulatedCostUsd,
+          traceCount
+        };
       }
 
       state.messages.push({

@@ -26,6 +26,24 @@
       "locked": true
     },
     {
+      "name": "flag_prompt_injection",
+      "policyTier": "act_and_notify",
+      "description": "Record a suspected prompt-injection attempt (Rule R10) and escalate to the owner.",
+      "locked": true
+    },
+    {
+      "name": "request_owner_approval",
+      "policyTier": "act_and_notify",
+      "description": "Enqueue a durable approval or escalation request for the owner and notify.",
+      "locked": true
+    },
+    {
+      "name": "record_opt_out",
+      "policyTier": "act_and_notify",
+      "description": "Persist a permanent opt-out flag (Rule R03) for a prospect and notify the owner.",
+      "locked": true
+    },
+    {
       "name": "contact_opted_out_prospect",
       "policyTier": "never",
       "description": "Locked prohibition: contacting any opted-out prospect is always forbidden.",
