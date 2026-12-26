@@ -17,6 +17,22 @@ export interface QueuedEvent {
   updatedAt: string;
 }
 
+export interface EventQueueStatus {
+  pending: number;
+  due: number;
+  processing: number;
+  completed: number;
+  failed: number;
+  retriesPending: number;
+  retryAttempts: number;
+  failedAfterRetry: number;
+  nextScheduledEvent: {
+    eventType: string;
+    scheduledFor: string;
+    attempts: number;
+  } | null;
+}
+
 interface EventRow {
   event_id: string;
   idempotency_key: string;
@@ -52,6 +68,8 @@ function mapRow(row: EventRow): QueuedEvent {
  * atomic claiming, crash recovery, and heartbeat generation.
  */
 export class DurableEventQueue {
+  private readonly listeners = new Set<() => void>();
+
   constructor(private readonly opDb: OperatorDatabase) {}
 
   enqueue(input: {
@@ -79,7 +97,13 @@ export class DurableEventQueue {
 
     const eventId = input.eventId ?? `evt-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
-    const scheduledFor = input.scheduledFor ?? now;
+    const scheduledDate = input.scheduledFor === undefined
+      ? new Date(now)
+      : new Date(input.scheduledFor);
+    if (!Number.isFinite(scheduledDate.getTime())) {
+      throw new Error('Event scheduledFor must be a valid date.');
+    }
+    const scheduledFor = scheduledDate.toISOString();
 
     this.opDb.db
       .prepare(
@@ -99,7 +123,62 @@ export class DurableEventQueue {
         now
       );
 
+    this.notifyListeners();
     return { event: this.getById(eventId)!, duplicate: false };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private notifyListeners(): void {
+    for (const listener of this.listeners) listener();
+  }
+
+  getOperationalStatus(nowIso: string): EventQueueStatus {
+    const row = this.opDb.db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+           SUM(CASE WHEN status = 'pending' AND scheduled_for <= ? THEN 1 ELSE 0 END) AS due,
+           SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END) AS processing,
+           SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+           SUM(CASE WHEN status = 'pending' AND attempts > 0 THEN 1 ELSE 0 END) AS retries_pending,
+           SUM(CASE WHEN attempts > 1 THEN attempts - 1 ELSE 0 END) AS retry_attempts,
+           SUM(CASE WHEN status = 'failed' AND attempts > 1 THEN 1 ELSE 0 END) AS failed_after_retry
+         FROM events`
+      )
+      .get(nowIso) as Record<string, number | bigint | null>;
+    const next = this.opDb.db
+      .prepare(
+        `SELECT event_type, scheduled_for, attempts
+         FROM events
+         WHERE status = 'pending'
+         ORDER BY scheduled_for ASC, created_at ASC, event_id ASC
+         LIMIT 1`
+      )
+      .get() as { event_type: string; scheduled_for: string; attempts: number } | undefined;
+    const count = (value: number | bigint | null | undefined): number => Number(value ?? 0);
+
+    return {
+      pending: count(row.pending),
+      due: count(row.due),
+      processing: count(row.processing),
+      completed: count(row.completed),
+      failed: count(row.failed),
+      retriesPending: count(row.retries_pending),
+      retryAttempts: count(row.retry_attempts),
+      failedAfterRetry: count(row.failed_after_retry),
+      nextScheduledEvent: next
+        ? {
+            eventType: next.event_type,
+            scheduledFor: next.scheduled_for,
+            attempts: next.attempts
+          }
+        : null
+    };
   }
 
   getById(eventId: string): QueuedEvent | undefined {
@@ -117,7 +196,7 @@ export class DurableEventQueue {
         .prepare(
           `SELECT * FROM events
            WHERE status = 'pending' AND scheduled_for <= ?
-           ORDER BY scheduled_for ASC, created_at ASC
+           ORDER BY scheduled_for ASC, created_at ASC, event_id ASC
            LIMIT 1`
         )
         .get(virtualNowIso) as EventRow | undefined;
@@ -156,15 +235,81 @@ export class DurableEventQueue {
       .run(errorMessage, new Date().toISOString(), eventId);
   }
 
+  resetToPending(eventId: string, errorMessage: string): void {
+    this.opDb.db
+      .prepare(
+        `UPDATE events
+         SET status = 'pending', last_error = ?, updated_at = ?
+         WHERE event_id = ? AND status = 'processing'`
+      )
+      .run(errorMessage, new Date().toISOString(), eventId);
+  }
+
+  retryOrFail(input: {
+    eventId: string;
+    errorMessage: string;
+    retryAt: string;
+    maxAttempts: number;
+  }): 'scheduled' | 'failed' {
+    if (!Number.isInteger(input.maxAttempts) || input.maxAttempts < 1) {
+      throw new Error('maxAttempts must be a positive integer.');
+    }
+    const retryDate = new Date(input.retryAt);
+    if (!Number.isFinite(retryDate.getTime())) {
+      throw new Error('retryAt must be a valid date.');
+    }
+
+    this.opDb.db.exec('BEGIN IMMEDIATE');
+    try {
+      const event = this.getById(input.eventId);
+      if (!event || event.status !== 'processing') {
+        throw new Error('Only a processing event can be retried.');
+      }
+      const status = event.attempts >= input.maxAttempts ? 'failed' : 'pending';
+      this.opDb.db
+        .prepare(
+          `UPDATE events
+           SET status = ?, scheduled_for = ?, last_error = ?, updated_at = ?
+           WHERE event_id = ? AND status = 'processing'`
+        )
+        .run(status, retryDate.toISOString(), input.errorMessage, new Date().toISOString(), input.eventId);
+      this.opDb.db.exec('COMMIT');
+      if (status === 'pending') this.notifyListeners();
+      return status === 'pending' ? 'scheduled' : 'failed';
+    } catch (error) {
+      this.opDb.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   /**
    * Crash recovery: resets orphaned `processing` events back to `pending` so they
    * resume cleanly after restart. Their `idempotency_key` stays unchanged.
+     /**
+   * Crash recovery:
+   * - Reset ordinary in-flight events to pending.
+   * - Preserve events paused at a pending, checkpointed owner approval.
+   *
+   * This prevents a restart from rerunning an action while its approval
+   * is still awaiting the owner's decision.
    */
   recoverInFlight(): number {
     const now = new Date().toISOString();
+
     const res = this.opDb.db
-      .prepare("UPDATE events SET status = 'pending', updated_at = ? WHERE status = 'processing'")
+      .prepare(`
+        UPDATE events
+        SET status = 'pending', updated_at = ?
+        WHERE status = 'processing'
+          AND NOT EXISTS (
+            SELECT 1
+            FROM approval_requests approvals
+            WHERE approvals.event_id = events.event_id
+              AND approvals.checkpoint_json IS NOT NULL
+          )
+      `)
       .run(now);
+
     return Number(res.changes ?? 0);
   }
 

@@ -1,15 +1,41 @@
 import { CostSource, TokenUsage } from '../observability';
-import { ResolvedAgentRecord } from '../registries';
+import { PolicyTier, ResolvedAgentRecord } from '../registries';
 
 export interface ProposedToolCall {
   name: string;
   args: Record<string, unknown>;
+  callId?: string;
 }
 
 export interface ConversationMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   toolName?: string;
+  toolCallId?: string;
+  toolCalls?: ProposedToolCall[];
+}
+
+export interface AvailableModelTool {
+  name: string;
+  description: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface DynamicAgentTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  policyTier: PolicyTier;
+  validate(args: Record<string, unknown>): boolean;
+  handler: (
+    args: Record<string, unknown>,
+    context: {
+      runId: string;
+      eventId: string;
+      toolCallId?: string;
+      agent: ResolvedAgentRecord;
+    }
+  ) => Promise<{ ok: boolean; summary: string; data?: unknown; terminal?: boolean }>;
 }
 
 export interface ModelRequest {
@@ -17,7 +43,7 @@ export interface ModelRequest {
   systemPrompt: string;
   contextText: string;
   messages: ConversationMessage[];
-  availableTools: Array<{ name: string; description: string }>;
+  availableTools: AvailableModelTool[];
   turn: number;
 }
 
@@ -114,10 +140,6 @@ export class OpenRouterProvider implements ModelProvider {
     const baseUrl = (this.options.baseUrl || process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, '');
     const fetchFn = this.options.fetchFn ?? fetch;
 
-    const toolListText = request.availableTools
-      .map((t) => `- ${t.name}: ${t.description}`)
-      .join('\n');
-
     const payload = {
       model: request.agent.modelConfig.model,
       temperature: request.agent.modelConfig.temperature,
@@ -125,13 +147,56 @@ export class OpenRouterProvider implements ModelProvider {
       messages: [
         {
           role: 'system',
-          content: `${request.systemPrompt}\n\n## Assembled Context\n${request.contextText}\n\n## Allowed Tools\n${toolListText || '(none)'}`
+          content: [
+            request.systemPrompt,
+            `## Assembled Context\n${request.contextText}`,
+            `## Available Tools\n${request.availableTools
+              .map((tool) => `- ${tool.name}: ${tool.description}`)
+              .join('\n') || '(none)'}`
+          ].join('\n\n')
         },
-        ...request.messages.map((m) => ({
-          role: m.role === 'tool' ? 'user' : m.role,
-          content: m.role === 'tool' ? `[tool_result:${m.toolName || 'tool'}] ${m.content}` : m.content
-        }))
-      ]
+        ...request.messages.map((message) => {
+          if (message.role === 'assistant' && message.toolCalls?.length) {
+            return {
+              role: 'assistant',
+              content: message.content || null,
+              tool_calls: message.toolCalls.map((call) => ({
+                id: call.callId,
+                type: 'function',
+                function: {
+                  name: call.name,
+                  arguments: JSON.stringify(call.args)
+                }
+              }))
+            };
+          }
+          if (message.role === 'tool') {
+            return {
+              role: 'tool',
+              tool_call_id: message.toolCallId,
+              content: message.content
+            };
+          }
+          return { role: message.role, content: message.content };
+        })
+      ],
+      ...(request.availableTools.length > 0
+        ? {
+            tools: request.availableTools.map((tool) => ({
+              type: 'function',
+              function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.inputSchema ?? {
+                  type: 'object',
+                  additionalProperties: true
+                }
+              }
+            })),
+            tool_choice: 'auto',
+            parallel_tool_calls: false
+          }
+        : {})
     };
 
     const response = await fetchFn(`${baseUrl}/chat/completions`, {
@@ -150,7 +215,15 @@ export class OpenRouterProvider implements ModelProvider {
 
     const data = (await response.json()) as {
       model?: string;
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          tool_calls?: Array<{
+            id?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
+      }>;
       usage?: {
         prompt_tokens?: number;
         completion_tokens?: number;
@@ -159,7 +232,31 @@ export class OpenRouterProvider implements ModelProvider {
       };
     };
 
-    const content = data.choices?.[0]?.message?.content ?? '';
+    const modelMessage = data.choices?.[0]?.message;
+    const content = modelMessage?.content ?? '';
+    const rawToolCall = modelMessage?.tool_calls?.[0];
+    let toolCall: ProposedToolCall | undefined;
+    if (rawToolCall) {
+      const name = rawToolCall.function?.name;
+      const rawArguments = rawToolCall.function?.arguments;
+      if (typeof name !== 'string' || typeof rawArguments !== 'string') {
+        throw new Error('OpenRouter returned an invalid tool call.');
+      }
+      let args: unknown;
+      try {
+        args = JSON.parse(rawArguments) as unknown;
+      } catch {
+        throw new Error('OpenRouter returned invalid tool arguments.');
+      }
+      if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+        throw new Error('OpenRouter returned invalid tool arguments.');
+      }
+      toolCall = {
+        name,
+        args: args as Record<string, unknown>,
+        ...(typeof rawToolCall.id === 'string' ? { callId: rawToolCall.id } : {})
+      };
+    }
     const usage: TokenUsage | null =
       data.usage && typeof data.usage.total_tokens === 'number'
         ? {
@@ -175,7 +272,8 @@ export class OpenRouterProvider implements ModelProvider {
       provider: 'openrouter',
       model: data.model || request.agent.modelConfig.model,
       reasoningSummary: 'OpenRouter completion received.',
-      finalText: content,
+      finalText: content || undefined,
+      toolCall,
       usage,
       costUsd: hasMeasuredCost ? data.usage!.cost! : null,
       costSource: hasMeasuredCost ? 'measured' : 'estimated'

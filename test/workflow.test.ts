@@ -6,6 +6,7 @@ import path from 'node:path';
 import { OperatorWorkflow } from '../src/agents';
 import { KillSwitch, SqlApprovalStore } from '../src/approvals';
 import { MockModelProvider } from '../src/executor';
+import type { DynamicAgentTool } from '../src/executor';
 import {
   FactoryDeliveryClient,
   SandboxCalendarService,
@@ -16,10 +17,17 @@ import {
 } from '../src/integrations';
 import { InMemoryTraceSink } from '../src/observability';
 import { OperatorDatabase } from '../src/persistence';
+import { evaluateGoalProgress } from '../src/pipeline';
 import { loadRegistryBundle } from '../src/registries';
 
 const ROOT = path.resolve(__dirname, '../..');
 const REGISTRIES_DIR = path.join(ROOT, 'registries');
+
+function getOwnerGoal() {
+  const owner = loadRegistryBundle(REGISTRIES_DIR).owners.get('alex-rivera');
+  assert.ok(owner);
+  return owner;
+}
 
 function makeHarness(tmpDir: string, provider: MockModelProvider) {
   const dbPath = path.join(tmpDir, 'operator.db');
@@ -29,7 +37,7 @@ function makeHarness(tmpDir: string, provider: MockModelProvider) {
   const approvals = new SqlApprovalStore(dbPath);
   const killSwitch = new KillSwitch(ksPath);
   const traceSink = new InMemoryTraceSink();
-  const mail = new SandboxMailService();
+  const mail = new SandboxMailService(opDb);
   const calendar = new SandboxCalendarService();
   const transport = new SandboxDeliveryTransport();
   const deliveryClient = new FactoryDeliveryClient(opDb, transport);
@@ -63,8 +71,82 @@ function makeHarness(tmpDir: string, provider: MockModelProvider) {
   };
 }
 
+test('goal progress: below pace at week 2 is at risk', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 2, 2);
+
+  assert.equal(report.status, 'at_risk');
+  assert.equal(report.actual, 2);
+  assert.equal(report.expectedByNow, 3);
+  assert.equal(report.elapsedWeeks, 2);
+});
+
+test('goal progress: meeting the week 2 pace is on track', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 3, 2);
+
+  assert.equal(report.status, 'on_track');
+  assert.equal(report.actual, 3);
+  assert.equal(report.expectedByNow, 3);
+  assert.equal(report.elapsedWeeks, 2);
+});
+
+test('goal progress: exceeding the week 2 pace but not the goal is on track', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 4, 2);
+
+  assert.equal(report.status, 'on_track');
+  assert.equal(report.actual, 4);
+  assert.equal(report.expectedByNow, 3);
+  assert.equal(report.elapsedWeeks, 2);
+});
+
+test('goal progress: reaching the target is achieved', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 6, 2);
+
+  assert.equal(report.status, 'achieved');
+  assert.equal(report.actual, 6);
+  assert.equal(report.expectedByNow, 3);
+  assert.equal(report.elapsedWeeks, 2);
+});
+
+test('goal progress: exceeding the target is achieved', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 7, 2);
+
+  assert.equal(report.status, 'achieved');
+  assert.equal(report.actual, 7);
+  assert.equal(report.expectedByNow, 3);
+  assert.equal(report.elapsedWeeks, 2);
+});
+
+test('goal progress: elapsed weeks below zero are clamped to zero', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 0, -1);
+
+  assert.equal(report.status, 'on_track');
+  assert.equal(report.actual, 0);
+  assert.equal(report.expectedByNow, 0);
+  assert.equal(report.elapsedWeeks, 0);
+});
+
+test('goal progress: elapsed weeks above the window are clamped to four', () => {
+  const report = evaluateGoalProgress(getOwnerGoal(), 5, 5);
+
+  assert.equal(report.status, 'at_risk');
+  assert.equal(report.actual, 5);
+  assert.equal(report.expectedByNow, 6);
+  assert.equal(report.elapsedWeeks, 4);
+});
+
 test('sandbox: zero network egress across mail, calendar, and mock Factory delivery', async () => {
   const originalFetch = globalThis.fetch;
+  const opDb = new OperatorDatabase(':memory:');
+  const now = new Date().toISOString();
+  opDb.db
+    .prepare('INSERT INTO companies (id, name, industry, size_band, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run('co-egress', 'Egress Test', 'Software', '1-10', now);
+  opDb.db
+    .prepare(
+      `INSERT INTO prospects (id, company_id, contact_name, contact_role, sandbox_email, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    .run('p-1', 'co-egress', 'Test Contact', 'CTO', 'a@example.sandbox.local', now);
   let fetchCalls = 0;
   globalThis.fetch = (async () => {
     fetchCalls += 1;
@@ -72,7 +154,7 @@ test('sandbox: zero network egress across mail, calendar, and mock Factory deliv
   }) as typeof fetch;
 
   try {
-    const mail = new SandboxMailService();
+    const mail = new SandboxMailService(opDb);
     const calendar = new SandboxCalendarService();
     const transport = new SandboxDeliveryTransport();
 
@@ -125,6 +207,7 @@ test('sandbox: zero network egress across mail, calendar, and mock Factory deliv
     assert.equal(fetchCalls, 0, 'Sandbox services must never invoke globalThis.fetch');
   } finally {
     globalThis.fetch = originalFetch;
+    opDb.close();
   }
 });
 
@@ -208,6 +291,7 @@ test('workflow: end-to-end Product 1 and Product 2 share the exact same executor
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-wf-e2e-'));
   let stepScript: Array<{ toolName?: string; args?: Record<string, unknown>; finalText?: string }> = [];
   let idx = 0;
+  let operatorWorldActions = 0;
   const provider = new MockModelProvider(() => {
     const next = stepScript[idx++] ?? { finalText: 'done' };
     return next.toolName
@@ -283,13 +367,43 @@ test('workflow: end-to-end Product 1 and Product 2 share the exact same executor
     assert.equal(oPaused.status, 'awaiting_approval');
     assert.equal(h.mail.listSentForProspect('p-north').length, 0);
 
+    stepScript = [
+      {
+        toolName: 'send_sandbox_message',
+        args: {
+          subject: 'Pilot intro',
+          body: 'Honest dev candidate pilot ($1500).',
+          quotedPriceUsd: 1500,
+          claimIds: ['HT-C01']
+        }
+      },
+      { toolName: 'world.dynamic_action', args: { value: 'after-approval' } },
+      { finalText: 'sent' }
+    ];
+    const operatorWorldTool: DynamicAgentTool = {
+      name: 'world.dynamic_action',
+      description: 'Synthetic run-scoped World action.',
+      inputSchema: {
+        type: 'object',
+        properties: { value: { type: 'string' } },
+        required: ['value']
+      },
+      policyTier: 'act',
+      validate: (args) => typeof args.value === 'string',
+      handler: async (args) => {
+        operatorWorldActions++;
+        return { ok: true, summary: `World action completed: ${String(args.value)}.` };
+      }
+    };
     const pendingOutreach = h.approvals.listPending()[0];
     const oSent = await h.workflow.resolveApprovalAndResume({
       approvalId: pendingOutreach.id,
       approved: true,
-      note: 'Grounded in HT-C01.'
+      note: 'Grounded in HT-C01.',
+      dynamicToolsForRun: () => [operatorWorldTool]
     });
     assert.equal(oSent.status, 'completed');
+    assert.equal(operatorWorldActions, 1);
     assert.equal(h.mail.listSentForProspect('p-north').length, 1);
     h.workflow.transitionStage('p-north', 'contacted', 'Intro sent', 'outreach');
 

@@ -6,7 +6,7 @@
   "abstract": true,
   "modelConfig": {
     "provider": "mock",
-    "model": "google/gemini-2.5-flash",
+    "model": "google/gemini-3-flash-preview",
     "temperature": 0.2,
     "maxTokensPerStep": 4000,
     "maxDailyCostUsd": 1.0,

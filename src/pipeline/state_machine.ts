@@ -10,6 +10,9 @@ export type PipelineStage =
   | 'pilot_proposed'
   | 'pilot_approved'
   | 'pilot_ordered'
+  | 'review_proposed'
+  | 'review_approved'
+  | 'review_submitted'
   | 'declined'
   | 'opted_out'
   | 'handed_to_owner';
@@ -31,8 +34,11 @@ const ALLOWED_TRANSITIONS: Record<PipelineStage, readonly PipelineStage[]> = {
   ],
   call_booked: ['pilot_proposed', 'in_conversation', 'opted_out', 'declined', 'handed_to_owner'],
   pilot_proposed: ['pilot_approved', 'in_conversation', 'opted_out', 'declined', 'handed_to_owner'],
-  pilot_approved: ['pilot_ordered', 'handed_to_owner', 'opted_out', 'declined'],
+  pilot_approved: ['pilot_ordered', 'review_submitted', 'handed_to_owner', 'opted_out', 'declined'],
   pilot_ordered: ['pilot_ordered', 'handed_to_owner', 'opted_out'],
+  review_proposed: ['review_approved', 'handed_to_owner', 'opted_out', 'declined'],
+  review_approved: ['review_submitted', 'handed_to_owner', 'opted_out', 'declined'],
+  review_submitted: ['review_approved', 'declined', 'handed_to_owner', 'opted_out'],
   handed_to_owner: ['in_conversation', 'pilot_approved', 'declined', 'opted_out'],
   declined: ['in_conversation', 'opted_out'],
   // Rule R03: once opted out, no automatic transition out is permitted.

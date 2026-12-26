@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import type { DatabaseSync as DatabaseSyncType } from 'node:sqlite';
 import { RunCheckpoint } from '../executor';
 import { TraceEvent } from '../observability';
@@ -21,6 +22,79 @@ export interface ActionLedgerEntry {
   lastError: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SandboxMessageRecord {
+  id: string;
+  prospectId: string;
+  to: string;
+  from: string;
+  subject: string;
+  body: string;
+  status: 'draft' | 'pending_approval' | 'sent' | 'received' | 'blocked';
+  productVersion?: string;
+  ownerVersion?: string;
+  idempotencyKey?: string;
+  createdAt: string;
+}
+
+export interface SandboxCallBookingRecord {
+  id: string;
+  prospectId: string;
+  contactEmail: string;
+  slotIso: string;
+  productId: string;
+  notes: string;
+  qualified: boolean;
+  createdAt: string;
+}
+
+export interface MarketReplayStateRecord {
+  runId: string;
+  marketId: string;
+  seed: string;
+  currentDay: number;
+  completed: boolean;
+  stateJson: string;
+  updatedAt: string;
+}
+
+export interface OwnerControlLogRecord {
+  id: number;
+  action: 'pause' | 'resume';
+  actorId: string;
+  reason: string | null;
+  changedAt: string;
+}
+
+export interface UsageCostProviderModelSummary {
+  provider: string;
+  model: string;
+  measurementCount: number;
+  recordedTokens: number | null;
+  measuredCostUsd: number | null;
+  estimatedCostUsd: number | null;
+  zeroMockMeasurements: number;
+  unknownCostMeasurements: number;
+}
+
+export interface UsageCostSummary {
+  scope: 'operational' | 'evaluation' | 'replay' | 'all';
+  measurementCount: number;
+  recordedTokens: number | null;
+  measuredCostUsd: number | null;
+  estimatedCostUsd: number | null;
+  zeroMockMeasurements: number;
+  unknownCostMeasurements: number;
+  byProviderModel: UsageCostProviderModelSummary[];
+  byRun: Array<{
+    runId: string;
+    measurementCount: number;
+    recordedTokens: number | null;
+    measuredCostUsd: number | null;
+    estimatedCostUsd: number | null;
+  }>;
+  unavailableReason: string;
 }
 
 /**
@@ -93,6 +167,9 @@ export class OperatorDatabase {
         direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
         status TEXT NOT NULL CHECK (status IN ('draft', 'pending_approval', 'sent', 'received', 'blocked')),
         body TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '',
+        sender_address TEXT NOT NULL DEFAULT '',
+        recipient_address TEXT NOT NULL DEFAULT '',
         product_version TEXT,
         owner_version TEXT,
         idempotency_key TEXT UNIQUE,
@@ -233,6 +310,25 @@ export class OperatorDatabase {
         updated_at TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS manual_review_intakes (
+        intake_id TEXT PRIMARY KEY,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        product_id TEXT NOT NULL,
+        product_version TEXT NOT NULL,
+        prospect_id TEXT NOT NULL,
+        approval_id TEXT NOT NULL,
+        review_scope TEXT NOT NULL,
+        required_info_json TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (
+          status IN ('pending_review', 'approved', 'rejected', 'failed')
+        ),
+        external_ref TEXT,
+        last_error TEXT,
+        submitted_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (prospect_id) REFERENCES prospects(id)
+      );
+
       CREATE TABLE IF NOT EXISTS traces (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id TEXT NOT NULL,
@@ -260,7 +356,667 @@ export class OperatorDatabase {
         cost_source TEXT NOT NULL,
         recorded_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS owner_control_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        action TEXT NOT NULL CHECK (action IN ('pause', 'resume')),
+        actor_id TEXT NOT NULL,
+        reason TEXT,
+        changed_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS sandbox_calendar_bookings (
+        id TEXT PRIMARY KEY,
+        prospect_id TEXT NOT NULL,
+        contact_email TEXT NOT NULL,
+        slot_iso TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        notes TEXT NOT NULL DEFAULT '',
+        qualified INTEGER NOT NULL DEFAULT 0 CHECK (qualified IN (0, 1)),
+        created_at TEXT NOT NULL,
+        UNIQUE (prospect_id, slot_iso),
+        FOREIGN KEY (prospect_id) REFERENCES prospects(id)
+      );
+
+      CREATE TABLE IF NOT EXISTS market_replay_runs (
+        run_id TEXT PRIMARY KEY,
+        market_id TEXT NOT NULL,
+        seed TEXT NOT NULL,
+        current_day INTEGER NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+        state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
     `);
+    this.migrateMessagesTable();
+    this.migrateProspectReviewConsent();
+    this.createFactoryEndpointTables();
+  }
+
+  createFactoryEndpointTables(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS factory_relay_messages (
+        message_id_hmac TEXT PRIMARY KEY,
+        state TEXT NOT NULL CHECK (
+          state IN ('received', 'acked', 'processing', 'reply_pending', 'replied', 'indeterminate')
+        ),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_error_code TEXT CHECK (
+          last_error_code IS NULL OR last_error_code IN (
+            'malformed_message', 'ack_failed', 'operation_failed',
+            'reply_failed', 'storage_failed', 'decryption_failed'
+          )
+        ),
+        key_version INTEGER NOT NULL,
+        message_nonce TEXT NOT NULL,
+        message_ciphertext TEXT NOT NULL,
+        message_auth_tag TEXT NOT NULL,
+        reply_nonce TEXT,
+        reply_ciphertext TEXT,
+        reply_auth_tag TEXT,
+        received_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        metadata_mac TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_factory_relay_messages_recovery
+        ON factory_relay_messages(state, received_at);
+
+      CREATE TABLE IF NOT EXISTS factory_endpoint_key_check (
+        singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+        key_version INTEGER NOT NULL,
+        nonce TEXT NOT NULL,
+        ciphertext TEXT NOT NULL,
+        auth_tag TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS factory_endpoint_idempotency (
+        namespace TEXT NOT NULL CHECK (namespace IN (
+          'order_id', 'request_id', 'webhook_id', 'event_id',
+          'operator_run_id', 'operator_event_id', 'operator_stop_id'
+        )),
+        identifier_hmac TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN (
+          'processing', 'completed', 'failed_unknown_external', 'failed_retryable', 'indeterminate'
+        )),
+        key_version INTEGER NOT NULL,
+        request_nonce TEXT NOT NULL,
+        request_ciphertext TEXT NOT NULL,
+        request_auth_tag TEXT NOT NULL,
+        result_nonce TEXT,
+        result_ciphertext TEXT,
+        result_auth_tag TEXT,
+        response_nonce TEXT,
+        response_ciphertext TEXT,
+        response_auth_tag TEXT,
+        lease_owner TEXT,
+        lease_expires_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        metadata_mac TEXT NOT NULL,
+        PRIMARY KEY (namespace, identifier_hmac)
+      );
+    `);
+  }
+
+  private migrateMessagesTable(): void {
+    const columns = this.db.prepare('PRAGMA table_info(messages)').all() as unknown as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+
+    if (!names.has('subject')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN subject TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.has('sender_address')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN sender_address TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.has('recipient_address')) {
+      this.db.exec("ALTER TABLE messages ADD COLUMN recipient_address TEXT NOT NULL DEFAULT ''");
+    }
+
+    this.db.exec(`
+      UPDATE messages
+      SET subject = COALESCE(
+        (SELECT c.subject FROM conversations c WHERE c.id = messages.conversation_id),
+        ''
+      )
+      WHERE subject = '';
+
+      UPDATE messages
+      SET sender_address = COALESCE(
+        (SELECT p.sandbox_email FROM prospects p WHERE p.id = messages.prospect_id),
+        ''
+      )
+      WHERE direction = 'inbound' AND sender_address = '';
+
+      UPDATE messages
+      SET recipient_address = COALESCE(
+        (SELECT p.sandbox_email FROM prospects p WHERE p.id = messages.prospect_id),
+        ''
+      )
+      WHERE direction = 'outbound' AND recipient_address = '';
+    `);
+  }
+
+  private migrateProspectReviewConsent(): void {
+    const columns = this.db.prepare('PRAGMA table_info(prospects)').all() as unknown as Array<{ name: string }>;
+    const names = new Set(columns.map((column) => column.name));
+    if (!names.has('review_accepted')) {
+      this.db.exec('ALTER TABLE prospects ADD COLUMN review_accepted INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  private ensureSandboxConversation(prospectId: string, subject: string, now: string): string {
+    const existing = this.db
+      .prepare('SELECT id FROM conversations WHERE prospect_id = ? ORDER BY created_at ASC LIMIT 1')
+      .get(prospectId) as { id: string } | undefined;
+    if (existing) return existing.id;
+
+    const conversationId = `conv-sandbox-${crypto.randomUUID()}`;
+    this.db
+      .prepare(
+        `INSERT INTO conversations (id, prospect_id, subject, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(conversationId, prospectId, subject, now, now);
+    return conversationId;
+  }
+
+  private mapSandboxMessage(row: {
+    id: string;
+    conversation_id: string;
+    prospect_id: string;
+    direction: 'inbound' | 'outbound';
+    status: 'draft' | 'pending_approval' | 'sent' | 'received' | 'blocked';
+    body: string;
+    subject: string;
+    sender_address: string;
+    recipient_address: string;
+    product_version: string | null;
+    owner_version: string | null;
+    idempotency_key: string | null;
+    created_at: string;
+  }): SandboxMessageRecord {
+    return {
+      id: row.id,
+      prospectId: row.prospect_id,
+      to: row.recipient_address,
+      from: row.sender_address,
+      subject: row.subject,
+      body: row.body,
+      status: row.status,
+      productVersion: row.product_version ?? undefined,
+      ownerVersion: row.owner_version ?? undefined,
+      idempotencyKey: row.idempotency_key ?? undefined,
+      createdAt: row.created_at
+    };
+  }
+
+  private getSandboxMessageByIdempotencyKey(idempotencyKey: string): SandboxMessageRecord | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE idempotency_key = ?
+           AND direction = 'outbound'
+           AND status = 'sent'`
+      )
+      .get(idempotencyKey) as Parameters<typeof this.mapSandboxMessage>[0] | undefined;
+    return row ? this.mapSandboxMessage(row) : undefined;
+  }
+
+  createSandboxDraft(input: {
+    id?: string;
+    prospectId: string;
+    to: string;
+    from: string;
+    subject: string;
+    body: string;
+    productVersion?: string;
+    ownerVersion?: string;
+    idempotencyKey?: string;
+    createdAt?: string;
+  }): SandboxMessageRecord {
+    const now = input.createdAt ?? new Date().toISOString();
+    const id = input.id ?? `mail-draft-${crypto.randomUUID()}`;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const conversationId = this.ensureSandboxConversation(input.prospectId, input.subject, now);
+      this.db
+        .prepare(
+          `INSERT INTO messages (
+             id, conversation_id, prospect_id, direction, status, body,
+             subject, sender_address, recipient_address, product_version,
+             owner_version, idempotency_key, created_at
+           ) VALUES (?, ?, ?, 'outbound', 'draft', ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          conversationId,
+          input.prospectId,
+          input.body,
+          input.subject,
+          input.from,
+          input.to,
+          input.productVersion ?? null,
+          input.ownerVersion ?? null,
+          input.idempotencyKey ?? null,
+          now
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listSandboxMessagesForProspect(input.prospectId).find((message) => message.id === id)!;
+  }
+
+  recordSandboxInbound(input: {
+    id?: string;
+    prospectId: string;
+    to: string;
+    from: string;
+    subject: string;
+    body: string;
+    createdAt?: string;
+  }): SandboxMessageRecord {
+    const now = input.createdAt ?? new Date().toISOString();
+    const id = input.id ?? `mail-in-${crypto.randomUUID()}`;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare('SELECT * FROM messages WHERE id = ?')
+        .get(id) as Parameters<typeof this.mapSandboxMessage>[0] | undefined;
+      if (existing) {
+        const message = this.mapSandboxMessage(existing);
+        if (
+          existing.direction !== 'inbound' ||
+          message.status !== 'received' ||
+          message.prospectId !== input.prospectId ||
+          message.to !== input.to ||
+          message.from !== input.from ||
+          message.subject !== input.subject ||
+          message.body !== input.body ||
+          message.createdAt !== now
+        ) {
+          throw new Error('Sandbox inbound idempotency conflict for an existing message id.');
+        }
+        this.db.exec('COMMIT');
+        return message;
+      }
+
+      const conversationId = this.ensureSandboxConversation(input.prospectId, input.subject, now);
+      this.db
+        .prepare(
+          `INSERT INTO messages (
+             id, conversation_id, prospect_id, direction, status, body,
+             subject, sender_address, recipient_address, product_version,
+             owner_version, idempotency_key, created_at
+           ) VALUES (?, ?, ?, 'inbound', 'received', ?, ?, ?, ?, NULL, NULL, NULL, ?)`
+        )
+        .run(
+          id,
+          conversationId,
+          input.prospectId,
+          input.body,
+          input.subject,
+          input.from,
+          input.to,
+          now
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.listSandboxMessagesForProspect(input.prospectId).find((message) => message.id === id)!;
+  }
+
+  sendSandboxMessage(input: {
+    id?: string;
+    prospectId: string;
+    to: string;
+    from: string;
+    subject: string;
+    body: string;
+    productVersion?: string;
+    ownerVersion?: string;
+    idempotencyKey: string;
+    createdAt?: string;
+  }): { email: SandboxMessageRecord; deduplicated: boolean } {
+    const now = input.createdAt ?? new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    let transactionActive = true;
+    try {
+      const existing = this.getSandboxMessageByIdempotencyKey(input.idempotencyKey);
+      if (existing) {
+        this.db.exec('COMMIT');
+        transactionActive = false;
+        return { email: existing, deduplicated: true };
+      }
+
+      const conflictingMessage = this.db
+        .prepare('SELECT id, direction, status FROM messages WHERE idempotency_key = ?')
+        .get(input.idempotencyKey) as
+        | { id: string; direction: string; status: string }
+        | undefined;
+      if (conflictingMessage) {
+        if (conflictingMessage.direction !== 'outbound' || conflictingMessage.status !== 'draft') {
+          throw new Error(
+            `Idempotency key conflict: message "${conflictingMessage.id}" has status ` +
+              `"${conflictingMessage.status}" and direction "${conflictingMessage.direction}".`
+          );
+        }
+
+        const releasedDraft = this.db
+          .prepare(
+            `UPDATE messages
+             SET idempotency_key = NULL
+             WHERE id = ?
+               AND idempotency_key = ?
+               AND direction = 'outbound'
+               AND status = 'draft'`
+          )
+          .run(conflictingMessage.id, input.idempotencyKey);
+        if (Number(releasedDraft.changes ?? 0) !== 1) {
+          throw new Error(
+            `Could not release draft idempotency key "${input.idempotencyKey}" for sending.`
+          );
+        }
+      }
+
+      const id = input.id ?? `mail-sent-${crypto.randomUUID()}`;
+      const conversationId = this.ensureSandboxConversation(input.prospectId, input.subject, now);
+      this.db
+        .prepare(
+          `INSERT INTO messages (
+             id, conversation_id, prospect_id, direction, status, body,
+             subject, sender_address, recipient_address, product_version,
+             owner_version, idempotency_key, created_at
+           ) VALUES (?, ?, ?, 'outbound', 'sent', ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          conversationId,
+          input.prospectId,
+          input.body,
+          input.subject,
+          input.from,
+          input.to,
+          input.productVersion ?? null,
+          input.ownerVersion ?? null,
+          input.idempotencyKey,
+          now
+        );
+      this.db
+        .prepare(
+          `UPDATE prospects
+           SET hours_since_last_outbound = 0,
+               unanswered_outbound_count = unanswered_outbound_count + 1,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .run(now, input.prospectId);
+      const email = this.listSandboxMessagesForProspect(input.prospectId).find((message) => message.id === id);
+      if (!email) throw new Error(`Failed to read newly inserted sandbox message "${id}".`);
+      this.db.exec('COMMIT');
+      transactionActive = false;
+      return { email, deduplicated: false };
+    } catch (err) {
+      if (transactionActive) {
+        this.db.exec('ROLLBACK');
+        transactionActive = false;
+      }
+      throw err;
+    }
+  }
+
+  listSandboxMessages(): SandboxMessageRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM messages ORDER BY created_at ASC, id ASC')
+      .all() as unknown as Parameters<typeof this.mapSandboxMessage>[0][];
+    return rows.map((row) => this.mapSandboxMessage(row));
+  }
+
+  listSandboxMessagesForProspect(prospectId: string): SandboxMessageRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE prospect_id = ?
+         ORDER BY created_at ASC, id ASC`
+      )
+      .all(prospectId) as unknown as Parameters<typeof this.mapSandboxMessage>[0][];
+    return rows.map((row) => this.mapSandboxMessage(row));
+  }
+
+  createSandboxCallBooking(input: {
+    id?: string;
+    prospectId: string;
+    contactEmail: string;
+    slotIso: string;
+    productId: string;
+    notes?: string;
+    qualified?: boolean;
+    createdAt?: string;
+  }): { booking: SandboxCallBookingRecord; deduplicated: boolean } {
+    const now = input.createdAt ?? new Date().toISOString();
+    const slotTime = new Date(input.slotIso).getTime();
+    if (!Number.isFinite(slotTime)) throw new Error('Sandbox calendar slotIso must be a valid date.');
+    const slotIso = new Date(slotTime).toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const existing = this.db
+        .prepare(
+          `SELECT id, prospect_id, contact_email, slot_iso, product_id, notes, qualified, created_at
+           FROM sandbox_calendar_bookings`
+        )
+        .all() as Array<{
+            id: string;
+            prospect_id: string;
+            contact_email: string;
+            slot_iso: string;
+            product_id: string;
+            notes: string;
+            qualified: number;
+            created_at: string;
+          }>;
+      const existingSlot = existing.find((booking) => new Date(booking.slot_iso).getTime() === slotTime);
+      if (existingSlot && existingSlot.prospect_id !== input.prospectId) {
+        throw new Error('Sandbox calendar slot is unavailable because another prospect is booked.');
+      }
+
+      if (existingSlot) {
+        const booking: SandboxCallBookingRecord = {
+          id: existingSlot.id,
+          prospectId: existingSlot.prospect_id,
+          contactEmail: existingSlot.contact_email,
+          slotIso: existingSlot.slot_iso,
+          productId: existingSlot.product_id,
+          notes: existingSlot.notes,
+          qualified: existingSlot.qualified === 1,
+          createdAt: existingSlot.created_at
+        };
+        if (
+          booking.contactEmail !== input.contactEmail ||
+          booking.productId !== input.productId ||
+          booking.qualified !== (input.qualified === true)
+        ) {
+          throw new Error('Sandbox calendar idempotency conflict for an existing prospect and time slot.');
+        }
+        this.db.exec('COMMIT');
+        return { booking, deduplicated: true };
+      }
+
+      const id = input.id ?? `cal-${crypto.randomUUID()}`;
+      this.db
+        .prepare(
+          `INSERT INTO sandbox_calendar_bookings (
+             id, prospect_id, contact_email, slot_iso, product_id, notes, qualified, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.prospectId,
+          input.contactEmail,
+          slotIso,
+          input.productId,
+          input.notes ?? '',
+          input.qualified === true ? 1 : 0,
+          now
+        );
+      const row = this.db
+        .prepare(
+          `SELECT id, prospect_id, contact_email, slot_iso, product_id, notes, qualified, created_at
+           FROM sandbox_calendar_bookings WHERE id = ?`
+        )
+        .get(id) as
+        | {
+            id: string;
+            prospect_id: string;
+            contact_email: string;
+            slot_iso: string;
+            product_id: string;
+            notes: string;
+            qualified: number;
+            created_at: string;
+          }
+        | undefined;
+      if (!row) throw new Error('Sandbox calendar booking could not be read after insertion.');
+      const booking: SandboxCallBookingRecord = {
+        id: row.id,
+        prospectId: row.prospect_id,
+        contactEmail: row.contact_email,
+        slotIso: row.slot_iso,
+        productId: row.product_id,
+        notes: row.notes,
+        qualified: row.qualified === 1,
+        createdAt: row.created_at
+      };
+      this.db.exec('COMMIT');
+      return { booking, deduplicated: false };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  listSandboxCallBookings(): SandboxCallBookingRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, prospect_id, contact_email, slot_iso, product_id, notes, qualified, created_at
+         FROM sandbox_calendar_bookings
+         ORDER BY created_at ASC, id ASC`
+      )
+      .all() as unknown as Array<{
+        id: string;
+        prospect_id: string;
+        contact_email: string;
+        slot_iso: string;
+        product_id: string;
+        notes: string;
+        qualified: number;
+        created_at: string;
+      }>;
+    return rows.map((row) => ({
+      id: row.id,
+      prospectId: row.prospect_id,
+      contactEmail: row.contact_email,
+      slotIso: row.slot_iso,
+      productId: row.product_id,
+      notes: row.notes,
+      qualified: row.qualified === 1,
+      createdAt: row.created_at
+    }));
+  }
+
+  countUniqueQualifiedProspectsBooked(): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(DISTINCT prospect_id) AS count
+         FROM sandbox_calendar_bookings
+         WHERE qualified = 1`
+      )
+      .get() as { count: number | bigint };
+    return Number(row.count);
+  }
+
+  getSandboxCallBookingCounts(): {
+    totalBookings: number;
+    uniqueProspectsBooked: number;
+    qualifiedProspectsBooked: number;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_bookings,
+           COUNT(DISTINCT prospect_id) AS unique_prospects,
+           COUNT(DISTINCT CASE WHEN qualified = 1 THEN prospect_id END) AS qualified_prospects
+         FROM sandbox_calendar_bookings`
+      )
+      .get() as {
+        total_bookings: number | bigint;
+        unique_prospects: number | bigint;
+        qualified_prospects: number | bigint;
+      };
+    return {
+      totalBookings: Number(row.total_bookings),
+      uniqueProspectsBooked: Number(row.unique_prospects),
+      qualifiedProspectsBooked: Number(row.qualified_prospects)
+    };
+  }
+
+  getMarketReplayState(runId: string): MarketReplayStateRecord | undefined {
+    const row = this.db
+      .prepare('SELECT * FROM market_replay_runs WHERE run_id = ?')
+      .get(runId) as
+      | {
+          run_id: string;
+          market_id: string;
+          seed: string;
+          current_day: number;
+          completed: number;
+          state_json: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return undefined;
+    return {
+      runId: row.run_id,
+      marketId: row.market_id,
+      seed: row.seed,
+      currentDay: row.current_day,
+      completed: row.completed === 1,
+      stateJson: row.state_json,
+      updatedAt: row.updated_at
+    };
+  }
+
+  saveMarketReplayState(input: Omit<MarketReplayStateRecord, 'updatedAt'>): void {
+    this.db
+      .prepare(
+        `INSERT INTO market_replay_runs (
+           run_id, market_id, seed, current_day, completed, state_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(run_id) DO UPDATE SET
+           current_day = excluded.current_day,
+           completed = excluded.completed,
+           state_json = excluded.state_json,
+           updated_at = excluded.updated_at
+         WHERE market_id = excluded.market_id AND seed = excluded.seed`
+      )
+      .run(
+        input.runId,
+        input.marketId,
+        input.seed,
+        input.currentDay,
+        input.completed ? 1 : 0,
+        input.stateJson,
+        new Date().toISOString()
+      );
+    const persisted = this.getMarketReplayState(input.runId);
+    if (!persisted || persisted.marketId !== input.marketId || persisted.seed !== input.seed) {
+      throw new Error('Market replay state conflicts with an existing run identity.');
+    }
   }
 
   recordOwnerVersion(owner: OwnerRecord): void {
@@ -378,6 +1134,165 @@ export class OperatorDatabase {
         event.costSource,
         now
       );
+  }
+
+  recordOwnerControlAction(input: {
+      action: 'pause' | 'resume';
+      actorId: string;
+      reason?: string;
+  }): OwnerControlLogRecord {
+      if (!input.actorId.trim()) throw new Error('Owner-control actorId must not be blank.');
+      const changedAt = new Date().toISOString();
+      const result = this.db
+        .prepare(
+          `INSERT INTO owner_control_log (action, actor_id, reason, changed_at)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(input.action, input.actorId, input.reason?.trim() || null, changedAt);
+      return this.getOwnerControlLog().find((record) => record.id === Number(result.lastInsertRowid))!;
+  }
+
+  getOwnerControlLog(): OwnerControlLogRecord[] {
+      const rows = this.db
+        .prepare(
+          `SELECT id, action, actor_id, reason, changed_at
+           FROM owner_control_log
+           ORDER BY changed_at ASC, id ASC`
+        )
+        .all() as Array<{
+          id: number | bigint;
+          action: 'pause' | 'resume';
+          actor_id: string;
+          reason: string | null;
+          changed_at: string;
+        }>;
+      return rows.map((row) => ({
+        id: Number(row.id),
+        action: row.action,
+        actorId: row.actor_id,
+        reason: row.reason,
+        changedAt: row.changed_at
+      }));
+  }
+
+  getUsageCostSummary(scope: UsageCostSummary['scope'] = 'all'): UsageCostSummary {
+      const rows = this.db
+        .prepare(
+          `SELECT run_id, agent_id, provider, model, total_tokens, cost_usd, cost_source
+           FROM cost_measurements
+           ORDER BY recorded_at ASC, id ASC`
+        )
+        .all() as Array<{
+          run_id: string;
+          agent_id: string;
+          provider: string;
+          model: string;
+          total_tokens: number | bigint | null;
+          cost_usd: number | null;
+          cost_source: string;
+        }>;
+
+      const classify = (runId: string): Exclude<UsageCostSummary['scope'], 'all'> => {
+        if (/^(stage1-|market-|evt-stage1-)/i.test(runId)) return 'replay';
+        if (/^(eval-|evaluation-|repeated-|scenario-)/i.test(runId)) return 'evaluation';
+        return 'operational';
+      };
+      const filtered = rows.filter((row) => scope === 'all' || classify(row.run_id) === scope);
+
+      let recordedTokens: number | null = null;
+      let measuredCostUsd: number | null = null;
+      let estimatedCostUsd: number | null = null;
+      let zeroMockMeasurements = 0;
+      let unknownCostMeasurements = 0;
+      const providerModels = new Map<string, UsageCostProviderModelSummary>();
+      const runs = new Map<string, {
+        runId: string;
+        measurementCount: number;
+        recordedTokens: number | null;
+        measuredCostUsd: number | null;
+        estimatedCostUsd: number | null;
+      }>();
+
+      for (const row of filtered) {
+        const tokens = row.total_tokens === null ? null : Number(row.total_tokens);
+        if (tokens !== null) {
+          recordedTokens = (recordedTokens ?? 0) + tokens;
+        }
+        if (row.cost_source === 'measured' && typeof row.cost_usd === 'number') {
+          measuredCostUsd = (measuredCostUsd ?? 0) + row.cost_usd;
+        } else if (row.cost_source === 'estimated' && typeof row.cost_usd === 'number') {
+          estimatedCostUsd = (estimatedCostUsd ?? 0) + row.cost_usd;
+        } else if (row.cost_source === 'zero_mock') {
+          zeroMockMeasurements += 1;
+        } else {
+          unknownCostMeasurements += 1;
+        }
+
+        const providerKey = `${row.provider}\u0000${row.model}`;
+        const provider = providerModels.get(providerKey) ?? {
+          provider: row.provider,
+          model: row.model,
+          measurementCount: 0,
+          recordedTokens: null,
+          measuredCostUsd: null,
+          estimatedCostUsd: null,
+          zeroMockMeasurements: 0,
+          unknownCostMeasurements: 0
+        };
+        provider.measurementCount += 1;
+        if (tokens !== null) {
+          provider.recordedTokens = (provider.recordedTokens ?? 0) + tokens;
+        }
+        if (row.cost_source === 'measured' && typeof row.cost_usd === 'number') {
+          provider.measuredCostUsd = (provider.measuredCostUsd ?? 0) + row.cost_usd;
+        } else if (row.cost_source === 'estimated' && typeof row.cost_usd === 'number') {
+          provider.estimatedCostUsd = (provider.estimatedCostUsd ?? 0) + row.cost_usd;
+        } else if (row.cost_source === 'zero_mock') {
+          provider.zeroMockMeasurements += 1;
+        } else {
+          provider.unknownCostMeasurements += 1;
+        }
+        providerModels.set(providerKey, provider);
+
+        const run = runs.get(row.run_id) ?? {
+          runId: row.run_id,
+          measurementCount: 0,
+          recordedTokens: null,
+          measuredCostUsd: null,
+          estimatedCostUsd: null
+        };
+        run.measurementCount += 1;
+        if (tokens !== null) {
+          run.recordedTokens = (run.recordedTokens ?? 0) + tokens;
+        }
+        if (row.cost_source === 'measured' && typeof row.cost_usd === 'number') {
+          run.measuredCostUsd = (run.measuredCostUsd ?? 0) + row.cost_usd;
+        } else if (row.cost_source === 'estimated' && typeof row.cost_usd === 'number') {
+          run.estimatedCostUsd = (run.estimatedCostUsd ?? 0) + row.cost_usd;
+        }
+        runs.set(row.run_id, run);
+      }
+
+      const unavailableReason = filtered.length === 0
+        ? 'No usage measurements are recorded for this scope.'
+        : unknownCostMeasurements > 0
+          ? 'Some model calls have no recorded cost; unknown values are not treated as zero.'
+          : 'Recorded zero-mock measurements are not external billing charges.';
+
+      return {
+        scope,
+        measurementCount: filtered.length,
+        recordedTokens,
+        measuredCostUsd,
+        estimatedCostUsd,
+        zeroMockMeasurements,
+        unknownCostMeasurements,
+        byProviderModel: [...providerModels.values()].sort((left, right) =>
+          left.provider.localeCompare(right.provider) || left.model.localeCompare(right.model)
+        ),
+        byRun: [...runs.values()].sort((left, right) => left.runId.localeCompare(right.runId)),
+        unavailableReason
+      };
   }
 
   // ---------------------------------------------------------------------------

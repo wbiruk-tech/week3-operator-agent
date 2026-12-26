@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { OperatorWorkflow } from '../src/agents';
+import { SqlApprovalStore } from '../src/approvals';
+import { MockModelProvider } from '../src/executor';
+import { InMemoryTraceSink } from '../src/observability';
+import { OperatorDatabase } from '../src/persistence';
+import { loadRegistryBundle } from '../src/registries';
+import {
+  SandboxCalendarService,
+  SandboxMailService,
+  FactoryDeliveryClient,
+  SandboxDeliveryTransport
+} from '../src/integrations';
+import { KillSwitch } from '../src/approvals';
+import path from 'node:path';
+
+function createWorkflow(dbPath = ':memory:') {
+  const opDb = new OperatorDatabase(dbPath);
+  const bundle = loadRegistryBundle(path.resolve(__dirname, '../../registries'));
+  const provider = new MockModelProvider(() => ({
+    reasoningSummary: 'Test',
+    finalText: 'Done'
+  }));
+
+  const workflow = new OperatorWorkflow({
+    bundle,
+    opDb,
+    approvals: new SqlApprovalStore(dbPath),
+    killSwitch: new KillSwitch(':memory:'),
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    mail: new SandboxMailService(),
+    calendar: new SandboxCalendarService(),
+    deliveryClient: new FactoryDeliveryClient(opDb, new SandboxDeliveryTransport())
+  });
+  return { workflow, opDb };
+}
+
+test('dispatcher: durable event lifecycle', async () => {
+  const { workflow, opDb } = createWorkflow();
+  try {
+    const { event } = workflow.events.enqueue({
+      eventType: 'manual_trigger',
+      logicalId: 'test-1',
+      payload: { prompt: 'Hello' }
+    });
+
+    const claimed = workflow.events.claimNextDue(new Date().toISOString());
+    assert.ok(claimed);
+    
+    await workflow.processNextEvent(new Date().toISOString());
+    assert.equal(workflow.events.getById(claimed.eventId)?.status, 'completed');
+  } finally {
+    opDb.close();
+  }
+});
+
+test('dispatcher: graceful shutdown prevents new claims', async () => {
+  const { workflow, opDb } = createWorkflow();
+  try {
+    workflow.events.enqueue({
+      eventType: 'manual_trigger',
+      logicalId: 'shutdown-test',
+      payload: { prompt: 'Hello' }
+    });
+
+    workflow.shutdown();
+    const processed = await workflow.processNextEvent(new Date().toISOString());
+    assert.equal(processed, false, 'Should not process after shutdown');
+  } finally {
+    opDb.close();
+  }
+});
+
+import os from 'node:os';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+test('dispatcher: graceful shutdown waits for in-flight event', async () => {
+  const { workflow, opDb } = createWorkflow();
+  try {
+    workflow.events.enqueue({
+      eventType: 'manual_trigger',
+      logicalId: 'slow-test',
+      payload: { prompt: 'Hello' }
+    });
+
+    const claimed = workflow.events.claimNextDue(new Date().toISOString());
+    assert.ok(claimed);
+
+    const shutdownPromise = workflow.shutdown();
+    await workflow.processNextEvent(new Date().toISOString());
+    await shutdownPromise;
+    assert.ok(true, 'Shutdown completed after processing');
+  } finally {
+    opDb.close();
+  }
+});
+
+test('persistence: approval-paused event survives restart', async () => {
+  const dbFile = path.join(os.tmpdir(), `w3-restart-${crypto.randomUUID()}.db`);
+  try {
+    const { workflow: wf1, opDb: db1 } = createWorkflow(dbFile);
+    
+    wf1.events.enqueue({ eventType: 'manual_trigger', logicalId: 'test', payload: { prompt: 'pause' } });
+    const e = wf1.events.claimNextDue(new Date().toISOString());
+    
+    // Simulate pausing
+    await wf1.processNextEvent(new Date().toISOString());
+    
+    assert.equal(wf1.deps.approvals.listPending().length, 1);
+    db1.close();
+
+    const { workflow: wf2, opDb: db2 } = createWorkflow(dbFile);
+    assert.equal(wf2.deps.approvals.listPending().length, 1);
+    assert.equal(wf2.events.getById(e!.eventId)?.status, 'processing');
+    db2.close();
+  } finally {
+    if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile);
+  }
+});
+test('dispatcher: approval retry safety after restart', async () => {
+  const dbFile = path.join(os.tmpdir(), `w3-retry-${crypto.randomUUID()}.db`);
+  try {
+    const { workflow: wf1, opDb: db1 } = createWorkflow(dbFile);
+    
+    // 1. Enqueue and trigger pause
+    const { event } = wf1.events.enqueue({ eventType: 'manual_trigger', logicalId: 'retry', payload: { prompt: 'pause' } });
+    await wf1.processNextEvent(new Date().toISOString());
+    const pending = wf1.deps.approvals.listPending()[0];
+    
+    // 2. Approve (but crash before resume checkpoint logic finishes)
+    // We simulate this by only updating status in DB (decide)
+    wf1.deps.approvals.decide(pending.id, { approved: true, approvingOwner: 'alex-rivera', note: 'ok' });
+    db1.close();
+
+    // 3. Restart and resolve approval
+    const { workflow: wf2, opDb: db2 } = createWorkflow(dbFile);
+    const result = await wf2.resolveApprovalAndResume({ approvalId: pending.id, approved: true });
+    assert.equal(result.status, 'completed');
+    
+    // Verify no double-action (by checking if status is finalized)
+    const finalized = wf2.deps.approvals.getById(pending.id);
+    assert.equal(finalized?.status, 'approved');
+    db2.close();
+  } finally {
+    if (fs.existsSync(dbFile)) fs.unlinkSync(dbFile);
+  }
+});
+
+

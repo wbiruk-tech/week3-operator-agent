@@ -6,6 +6,10 @@
 
 import crypto from 'node:crypto';
 import {
+  OperatorDatabase,
+  SandboxMessageRecord
+} from '../persistence';
+import {
   FactoryContractV1Transport,
   FactoryDescribeResponse,
   FactoryOrderState,
@@ -35,29 +39,50 @@ export interface SandboxCallBooking {
   slotIso: string;
   productId: string;
   notes: string;
+  qualified: boolean;
   createdAt: string;
 }
 
+export interface SandboxCalendarCounts {
+  totalBookings: number;
+  uniqueProspectsBooked: number;
+  qualifiedProspectsBooked: number;
+}
+
 export class SandboxMailService {
-  private readonly messages: SandboxEmail[] = [];
-  private readonly sentByKey = new Map<string, SandboxEmail>();
+  constructor(private readonly opDb: OperatorDatabase) {}
+
+  private toSandboxEmail(message: SandboxMessageRecord): SandboxEmail {
+    if (message.status === 'pending_approval') {
+      throw new Error(`Cannot expose pending-approval message "${message.id}" as a sandbox email.`);
+    }
+    return {
+      id: message.id,
+      prospectId: message.prospectId,
+      to: message.to,
+      from: message.from,
+      subject: message.subject,
+      body: message.body,
+      status: message.status,
+      productVersion: message.productVersion,
+      ownerVersion: message.ownerVersion,
+      idempotencyKey: message.idempotencyKey,
+      createdAt: message.createdAt
+    };
+  }
 
   draft(input: Omit<SandboxEmail, 'id' | 'status' | 'createdAt'> & { createdAt?: string }): SandboxEmail {
-    const msg: SandboxEmail = {
-      id: `mail-draft-${crypto.randomUUID()}`,
+    return this.toSandboxEmail(this.opDb.createSandboxDraft({
       prospectId: input.prospectId,
       to: input.to,
       from: input.from,
       subject: input.subject,
       body: input.body,
-      status: 'draft',
       productVersion: input.productVersion,
       ownerVersion: input.ownerVersion,
       idempotencyKey: input.idempotencyKey,
-      createdAt: input.createdAt ?? new Date().toISOString()
-    };
-    this.messages.push(msg);
-    return msg;
+      createdAt: input.createdAt
+    }));
   }
 
   send(input: {
@@ -71,29 +96,25 @@ export class SandboxMailService {
     idempotencyKey: string;
     createdAt?: string;
   }): { email: SandboxEmail; deduplicated: boolean } {
-    const existing = this.sentByKey.get(input.idempotencyKey);
-    if (existing) {
-      return { email: existing, deduplicated: true };
-    }
-    const email: SandboxEmail = {
-      id: `mail-sent-${crypto.randomUUID()}`,
+    const result = this.opDb.sendSandboxMessage({
       prospectId: input.prospectId,
       to: input.to,
       from: input.from,
       subject: input.subject,
       body: input.body,
-      status: 'sent',
       productVersion: input.productVersion,
       ownerVersion: input.ownerVersion,
       idempotencyKey: input.idempotencyKey,
-      createdAt: input.createdAt ?? new Date().toISOString()
+      createdAt: input.createdAt
+    });
+    return {
+      email: this.toSandboxEmail(result.email),
+      deduplicated: result.deduplicated
     };
-    this.messages.push(email);
-    this.sentByKey.set(input.idempotencyKey, email);
-    return { email, deduplicated: false };
   }
 
   recordInbound(input: {
+    id?: string;
     prospectId: string;
     from: string;
     to: string;
@@ -101,39 +122,49 @@ export class SandboxMailService {
     body: string;
     createdAt?: string;
   }): SandboxEmail {
-    const email: SandboxEmail = {
-      id: `mail-in-${crypto.randomUUID()}`,
+    return this.toSandboxEmail(this.opDb.recordSandboxInbound({
+      id: input.id,
       prospectId: input.prospectId,
       to: input.to,
       from: input.from,
       subject: input.subject,
       body: input.body,
-      status: 'received',
-      createdAt: input.createdAt ?? new Date().toISOString()
-    };
-    this.messages.push(email);
-    return email;
+      createdAt: input.createdAt
+    }));
   }
 
   listAll(): SandboxEmail[] {
-    return [...this.messages];
+    return this.opDb.listSandboxMessages()
+      .filter((message) => message.status !== 'pending_approval')
+      .map((message) => this.toSandboxEmail(message));
   }
 
   listSentForProspect(prospectId: string): SandboxEmail[] {
-    return this.messages.filter((m) => m.prospectId === prospectId && m.status === 'sent');
+    return this.opDb.listSandboxMessagesForProspect(prospectId)
+      .filter((message) => message.status === 'sent')
+      .map((message) => this.toSandboxEmail(message));
   }
 }
 
 export class SandboxCalendarService {
   private readonly bookings: SandboxCallBooking[] = [];
 
+  constructor(private readonly opDb?: OperatorDatabase) {}
+
   book(input: {
+    id?: string;
     prospectId: string;
     contactEmail: string;
     slotIso: string;
     productId: string;
     notes?: string;
+    qualified?: boolean;
   }): { booking: SandboxCallBooking; deduplicated: boolean } {
+    if (this.opDb) {
+      const result = this.opDb.createSandboxCallBooking(input);
+      return { booking: result.booking, deduplicated: result.deduplicated };
+    }
+
     const existing = this.bookings.find(
       (b) => b.prospectId === input.prospectId && b.slotIso === input.slotIso
     );
@@ -147,6 +178,7 @@ export class SandboxCalendarService {
       slotIso: input.slotIso,
       productId: input.productId,
       notes: input.notes ?? '',
+      qualified: input.qualified === true,
       createdAt: new Date().toISOString()
     };
     this.bookings.push(booking);
@@ -154,11 +186,27 @@ export class SandboxCalendarService {
   }
 
   listAll(): SandboxCallBooking[] {
+    if (this.opDb) return this.opDb.listSandboxCallBookings();
     return [...this.bookings];
   }
 
   countUniqueProspectsBooked(): number {
-    return new Set(this.bookings.map((b) => b.prospectId)).size;
+    if (this.opDb) return this.opDb.getSandboxCallBookingCounts().uniqueProspectsBooked;
+    return new Set(this.listAll().map((b) => b.prospectId)).size;
+  }
+
+  countUniqueQualifiedProspectsBooked(): number {
+    if (this.opDb) return this.opDb.countUniqueQualifiedProspectsBooked();
+    return new Set(this.bookings.filter((booking) => booking.qualified).map((b) => b.prospectId)).size;
+  }
+
+  getCounts(): SandboxCalendarCounts {
+    if (this.opDb) return this.opDb.getSandboxCallBookingCounts();
+    return {
+      totalBookings: this.bookings.length,
+      uniqueProspectsBooked: this.countUniqueProspectsBooked(),
+      qualifiedProspectsBooked: this.countUniqueQualifiedProspectsBooked()
+    };
   }
 }
 

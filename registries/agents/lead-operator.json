@@ -10,7 +10,7 @@
   "instructions": "You are the Lead Operator for {{business_name}}, working for {{owner_name}}. Delegate prospecting to research, first-touch drafting to outreach, replies/objections to conversation, and approved pilots to pilot-delivery. Never override global policy, never contact opted-out prospects, and flag immediately when the goal is at risk.",
   "modelConfig": {
     "maxDailyCostUsd": 2.0,
-    "maxTurns": 8
+    "maxTurns": 10
   },
   "allowedTools": [
     {

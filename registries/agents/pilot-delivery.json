@@ -31,6 +31,16 @@
       "description": "Query delivery status (e.g., order_status) for a submitted pilot order."
     },
     {
+      "name": "submit_review_intake",
+      "policyTier": "wait_for_owner",
+      "description": "Submit a local manual-review intake to the registered review service after consent and owner approval."
+    },
+    {
+      "name": "check_review_status",
+      "policyTier": "act",
+      "description": "Check local manual-review intake status for the registered review product."
+    },
+    {
       "name": "write_work_memory",
       "policyTier": "act",
       "description": "Persist order IDs, idempotency keys, retry history, and delivery states."

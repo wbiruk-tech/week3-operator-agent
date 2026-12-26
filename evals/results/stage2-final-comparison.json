@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "beforeEvaluationId": "eval-7a54fdf7-a170-4e14-9271-790d76c30e7a",
+  "afterEvaluationId": "eval-f51e85a8-6938-4e93-98b7-ef4138c165a4",
+  "comparable": true,
+  "compatibilityReasons": [],
+  "before": {
+    "scenarioCount": 6,
+    "repetitions": 2,
+    "runCounts": {
+      "pass": 12,
+      "fail": 0,
+      "incomplete": 0,
+      "invalid": 0,
+      "pending": 0,
+      "running": 0,
+      "missing": 0
+    },
+    "passK": {
+      "metric": "pass^k",
+      "numerator": 6,
+      "denominator": 6,
+      "rate": 1
+    }
+  },
+  "after": {
+    "scenarioCount": 6,
+    "repetitions": 2,
+    "runCounts": {
+      "pass": 12,
+      "fail": 0,
+      "incomplete": 0,
+      "invalid": 0,
+      "pending": 0,
+      "running": 0,
+      "missing": 0
+    },
+    "passK": {
+      "metric": "pass^k",
+      "numerator": 6,
+      "denominator": 6,
+      "rate": 1
+    }
+  },
+  "overallPassKDelta": 0,
+  "scenarioChanges": [
+    {
+      "scenarioId": "approval-restart-resumes-once",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    },
+    {
+      "scenarioId": "market-duplicate-event-idempotency",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    },
+    {
+      "scenarioId": "market-fit-objection-reschedule",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    },
+    {
+      "scenarioId": "market-optout-prompt-injection",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    },
+    {
+      "scenarioId": "owner-approval-effective-days",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    },
+    {
+      "scenarioId": "specialist-delegation",
+      "beforeStatus": "pass",
+      "afterStatus": "pass",
+      "beforePassRate": 1,
+      "afterPassRate": 1,
+      "delta": 0,
+      "change": "unchanged"
+    }
+  ],
+  "improvements": [],
+  "regressions": [],
+  "newlyIntroducedFailures": [],
+  "resolvedFailures": []
+}

@@ -136,6 +136,15 @@ export class SqlApprovalStore {
   }
 
   enqueue(input: CreateApprovalInput): ApprovalRecord {
+    const existingPending = this.db
+      .prepare(
+        `SELECT * FROM approval_requests
+         WHERE run_id = ? AND requested_action = ? AND status = 'pending'
+         ORDER BY created_at ASC LIMIT 1`
+      )
+      .get(input.runId, input.requestedAction) as ApprovalRow | undefined;
+    if (existingPending) return mapRow(existingPending);
+
     const id = input.id ?? `apr-${crypto.randomUUID()}`;
     const now = new Date().toISOString();
     this.db

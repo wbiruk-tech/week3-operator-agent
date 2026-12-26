@@ -13,7 +13,7 @@ import {
   ProspectPolicyState,
   wrapUntrustedProspectMessage
 } from '../src/policy';
-import { loadRegistryBundle } from '../src/registries';
+import { loadRegistryBundle, OwnerRecordSchema } from '../src/registries';
 
 const ROOT = path.resolve(__dirname, '../..');
 const REGISTRIES_DIR = path.join(ROOT, 'registries');
@@ -34,8 +34,26 @@ function baseProspect(overrides: Partial<ProspectPolicyState> = {}): ProspectPol
     unansweredOutboundCount: 0,
     pilotAcceptedByProspect: false,
     hasApprovedPilotOrder: false,
+    reviewAcceptedByProspect: false,
+    hasApprovedReviewIntake: false,
     ...overrides
   };
+}
+
+function copyDirRecursive(src: string, dst: string): void {
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const srcPath = path.join(src, entry.name);
+    const dstPath = path.join(dst, entry.name);
+    if (entry.isDirectory()) copyDirRecursive(srcPath, dstPath);
+    else fs.copyFileSync(srcPath, dstPath);
+  }
+}
+
+function makeTempRegistriesCopy(): string {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-policy-reg-test-'));
+  copyDirRecursive(REGISTRIES_DIR, tmp);
+  return tmp;
 }
 
 test('policy R01-R03: unapproved contact, frequency cap, and opt-out are hard-blocked', () => {
@@ -216,6 +234,81 @@ test('policy R06-R07 & R11: external send approval, pilot approval gate, and pro
   });
   assert.equal(killBeatsR07.tier, 'never');
   assert.ok(killBeatsR07.ruleIds.includes('R12'));
+});
+
+test('Product 2 manual review routes separately from Product 1 pilot orders', () => {
+  const { bundle, owner } = loadCanonical();
+  const p1 = bundle.products.get('halden-trail-delivery-harness')!;
+  const p2 = bundle.products.get('spec-architecture-readiness-review')!;
+
+  const reviewWithoutConsent = evaluateGlobalPolicy({
+    agent: bundle.agents.get('pilot-delivery')!,
+    owner,
+    product: p2,
+    toolCall: {
+      name: 'submit_review_intake',
+      args: { reviewScope: 'One feature spec', requiredInfo: { spec: 'local/spec.md' } }
+    },
+    prospect: baseProspect()
+  });
+  assert.equal(reviewWithoutConsent.tier, 'never');
+  assert.ok(reviewWithoutConsent.ruleIds.includes('R07'));
+
+  const reviewNeedsOwner = evaluateGlobalPolicy({
+    agent: bundle.agents.get('pilot-delivery')!,
+    owner,
+    product: p2,
+    toolCall: {
+      name: 'submit_review_intake',
+      args: { reviewScope: 'One feature spec', requiredInfo: { spec: 'local/spec.md' } }
+    },
+    prospect: baseProspect({
+      reviewAcceptedByProspect: true,
+      hasApprovedReviewIntake: false
+    })
+  });
+  assert.equal(reviewNeedsOwner.tier, 'wait_for_owner');
+
+  const pilotOnProduct2 = evaluateGlobalPolicy({
+    agent: bundle.agents.get('pilot-delivery')!,
+    owner,
+    product: p2,
+    toolCall: { name: 'submit_pilot_order', args: { orderId: 'wrong-p2-pilot' } },
+    prospect: baseProspect({
+      pilotAcceptedByProspect: true,
+      hasApprovedPilotOrder: true
+    })
+  });
+  assert.equal(pilotOnProduct2.tier, 'never');
+  assert.ok(pilotOnProduct2.ruleIds.includes('PRODUCT_ROUTE'));
+
+  const reviewOnProduct1 = evaluateGlobalPolicy({
+    agent: bundle.agents.get('pilot-delivery')!,
+    owner,
+    product: p1,
+    toolCall: {
+      name: 'submit_review_intake',
+      args: { reviewScope: 'Wrong product', requiredInfo: { spec: 'local/spec.md' } }
+    },
+    prospect: baseProspect({
+      reviewAcceptedByProspect: true,
+      hasApprovedReviewIntake: true
+    })
+  });
+  assert.equal(reviewOnProduct1.tier, 'never');
+  assert.ok(reviewOnProduct1.ruleIds.includes('PRODUCT_ROUTE'));
+});
+
+test('policy R11: prospectively versioned rule change and owner decisions are preserved', () => {
+  const { bundle, owner, product } = loadCanonical();
+  const outreach = bundle.agents.get('outreach')!;
+  const r06 = evaluateGlobalPolicy({
+    agent: outreach,
+    owner,
+    product,
+    toolCall: { name: 'send_sandbox_message', args: { body: 'hello' } },
+    prospect: baseProspect()
+  });
 
   // R11: owner updates version and relaxes R06 prospectively
   const updatedOwner = {
@@ -238,6 +331,60 @@ test('policy R06-R07 & R11: external send approval, pilot approval gate, and pro
   assert.equal(r06Updated.ruleVersions.R06, '1.1.0');
   // Earlier decision still shows 1.0.0
   assert.equal(r06.ownerVersion, '1.0.0');
+});
+
+test('policy: reloading owner rules from registry JSON changes policy behavior', () => {
+  const tmp = makeTempRegistriesCopy();
+  try {
+    const originalBundle = loadRegistryBundle(tmp);
+    const originalOwner = originalBundle.owners.get('alex-rivera');
+    const originalOutreach = originalBundle.agents.get('outreach');
+    const originalProduct = originalBundle.products.get('halden-trail-delivery-harness');
+    assert.ok(originalOwner);
+    assert.ok(originalOutreach);
+    assert.ok(originalProduct);
+
+    const originalDecision = evaluateGlobalPolicy({
+      agent: originalOutreach,
+      owner: originalOwner,
+      product: originalProduct,
+      toolCall: { name: 'send_sandbox_message', args: { body: 'hello' } },
+      prospect: baseProspect()
+    });
+    assert.equal(originalDecision.tier, 'wait_for_owner');
+    assert.equal(originalDecision.ruleVersions.R06, '1.0.0');
+
+    const ownerPath = path.join(tmp, 'owners', 'alex-rivera.json');
+    const owner = OwnerRecordSchema.parse(JSON.parse(fs.readFileSync(ownerPath, 'utf8')));
+    owner.version = '1.1.0';
+    owner.approvalLimits.externalMessageApprovalRequired = false;
+    const r06 = owner.rules.find((rule) => rule.id === 'R06');
+    assert.ok(r06);
+    r06.policyTier = 'act_and_notify';
+    r06.version = '1.1.0';
+    fs.writeFileSync(ownerPath, JSON.stringify(owner, null, 2));
+
+    const reloadedBundle = loadRegistryBundle(tmp);
+    const reloadedOwner = reloadedBundle.owners.get('alex-rivera');
+    const reloadedOutreach = reloadedBundle.agents.get('outreach');
+    const reloadedProduct = reloadedBundle.products.get('halden-trail-delivery-harness');
+    assert.ok(reloadedOwner);
+    assert.ok(reloadedOutreach);
+    assert.ok(reloadedProduct);
+
+    const reloadedDecision = evaluateGlobalPolicy({
+      agent: reloadedOutreach,
+      owner: reloadedOwner,
+      product: reloadedProduct,
+      toolCall: { name: 'send_sandbox_message', args: { body: 'hello' } },
+      prospect: baseProspect()
+    });
+    assert.equal(reloadedDecision.tier, 'act_and_notify');
+    assert.equal(reloadedDecision.ownerVersion, '1.1.0');
+    assert.equal(reloadedDecision.ruleVersions.R06, '1.1.0');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test('policy R09: blocks credential patterns and cross-prospect private markers', () => {

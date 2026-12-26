@@ -14,6 +14,10 @@ export interface ProspectPolicyState {
   pilotAcceptedByProspect: boolean;
   /** True only when an owner-approved decision ID is recorded for this pilot order. */
   hasApprovedPilotOrder: boolean;
+  /** True only when prospect consent is recorded for a manual review intake. */
+  reviewAcceptedByProspect: boolean;
+  /** True only when an owner-approved decision exists for a manual review intake. */
+  hasApprovedReviewIntake: boolean;
   /** Latest inbound message body (if this run reacts to an inbound reply). */
   latestInboundMessage?: string;
   /** Active approved discount exception percent (default 0 unless owner approved). */
@@ -43,7 +47,8 @@ export interface GlobalPolicyDecision extends PolicyEvaluation {
 const OUTBOUND_TOOLS = new Set([
   'send_sandbox_message',
   'draft_sandbox_message',
-  'book_sandbox_call'
+  'book_sandbox_call',
+  'submit_review_intake'
 ]);
 
 const SAFE_ESCALATION_TOOLS = new Set([
@@ -320,11 +325,28 @@ export function evaluateGlobalPolicy(input: GlobalPolicyInput): GlobalPolicyDeci
 
   // R07 — Pilot order approval & explicit prospect acceptance (strict/monotonic only)
   if (toolCall.name === 'submit_pilot_order') {
-    if (!prospect?.pilotAcceptedByProspect) {
+    if (product?.deliveryChannel.type !== 'factory_contract_v1') {
+      strictest(acc, 'never', 'PRODUCT_ROUTE', 'submit_pilot_order is only valid for a Factory Contract v1 product.');
+    } else if (!prospect?.pilotAcceptedByProspect) {
       strictest(acc, 'never', 'R07', 'Cannot submit pilot order without explicit prospect acceptance.');
     } else if (owner.approvalLimits.pilotOrderApprovalRequired && !prospect.hasApprovedPilotOrder) {
       strictest(acc, 'wait_for_owner', 'R07', 'Pilot order requires recorded owner approval.');
     }
+  }
+
+  // Manual-review intakes are a separate consent and approval workflow.
+  if (toolCall.name === 'submit_review_intake') {
+    if (product?.deliveryChannel.type !== 'manual_review_service') {
+      strictest(acc, 'never', 'PRODUCT_ROUTE', 'submit_review_intake is only valid for a manual-review product.');
+    } else if (!prospect?.reviewAcceptedByProspect) {
+      strictest(acc, 'never', 'R07', 'Cannot submit a manual review without explicit prospect consent.');
+    } else if (!prospect.hasApprovedReviewIntake) {
+      strictest(acc, 'wait_for_owner', 'R07', 'Manual review intake requires recorded owner approval.');
+    }
+  }
+
+  if (toolCall.name === 'check_review_status' && product?.deliveryChannel.type !== 'manual_review_service') {
+    strictest(acc, 'never', 'PRODUCT_ROUTE', 'check_review_status is only valid for a manual-review product.');
   }
 
   // R04 — Price-change proposal always waits for owner

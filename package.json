@@ -10,11 +10,19 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "npm run build && node --test dist/test/foundation.test.js dist/test/registries.test.js dist/test/executor.test.js dist/test/policy.test.js dist/test/persistence.test.js dist/test/workflow.test.js",
+    "test": "npm run build && node --test dist/test/foundation.test.js dist/test/registries.test.js dist/test/executor.test.js dist/test/policy.test.js dist/test/persistence.test.js dist/test/workflow.test.js dist/test/dispatcher.test.js dist/test/e2e_delegation.test.js dist/test/persistence-sandbox-mail.test.js dist/test/market.test.js dist/test/evaluation.test.js dist/test/runtime.test.js dist/test/operations.test.js dist/test/owner_controls.test.js dist/test/manual_review.test.js",
+    "stage3:demo": "npm run build && node dist/scripts/demo_stage3.js",
     "verify:evidence": "npm run build && node dist/scripts/verify_evidence.js",
+    "market:replay": "npm run build && node dist/scripts/run_market_replay.js",
+    "evaluate": "npm run build && node dist/scripts/run_evaluation.js",
+    "evaluate:compare": "npm run build && node dist/scripts/compare_evaluations.js",
+    "stage4:demo": "npm run build && node dist/scripts/demo_stage4.js",
+    "stage5:demo": "npm run build && node dist/scripts/demo_stage5.js",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ajv": "^8.20.0",
     "dotenv": "^17.2.0",
     "zod": "^4.1.12"
   },

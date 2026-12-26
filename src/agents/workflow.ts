@@ -3,6 +3,7 @@ import { KillSwitch, SqlApprovalStore } from '../approvals';
 import { DurableEventQueue } from '../events';
 import {
   AgentExecutor,
+  DynamicAgentTool,
   ExecutionResult,
   ModelProvider,
   RunCheckpoint,
@@ -10,6 +11,8 @@ import {
 } from '../executor';
 import {
   FactoryDeliveryClient,
+  ManualReviewDeliveryClient,
+  SandboxManualReviewTransport,
   SandboxCalendarService,
   SandboxMailService
 } from '../integrations';
@@ -18,7 +21,7 @@ import { TraceSink } from '../observability';
 import { deriveIdempotencyKey, OperatorDatabase } from '../persistence';
 import { assertValidTransition, evaluateGoalProgress, GoalStatusReport, PipelineStage } from '../pipeline';
 import { createGlobalPolicyHook, ProspectPolicyState, wrapUntrustedProspectMessage } from '../policy';
-import { OwnerRecord, ProductRecord, RegistryBundle } from '../registries';
+import { OwnerRecord, PolicyTier, ProductRecord, RegistryBundle } from '../registries';
 
 export interface ProspectSeed {
   id: string;
@@ -31,6 +34,7 @@ export interface ProspectSeed {
   sandboxEmail: string;
   productId: string;
   approvedForContact?: boolean;
+  qualifiedForGoal?: boolean;
   hiddenFacts?: string[];
   metadata?: Record<string, unknown>;
 }
@@ -57,7 +61,27 @@ export interface WorkflowDeps {
   mail: SandboxMailService;
   calendar: SandboxCalendarService;
   deliveryClient: FactoryDeliveryClient;
+  manualReviewClient?: ManualReviewDeliveryClient;
+  eventRetryPolicy?: {
+    maxAttempts: number;
+    initialDelayMs: number;
+    maxDelayMs: number;
+  };
 }
+
+export interface QualifiedCallGoalSnapshot {
+  metric: string;
+  target: number;
+  actual: number;
+  remaining: number;
+  achieved: boolean;
+}
+
+const DEFAULT_EVENT_RETRY_POLICY = {
+  maxAttempts: 3,
+  initialDelayMs: 1_000,
+  maxDelayMs: 30_000
+};
 
 /**
  * Coordinates Lead Operator and all 4 specialists (`research`, `outreach`,
@@ -70,15 +94,191 @@ export interface WorkflowDeps {
 export class OperatorWorkflow {
   public readonly memory: ScopedMemoryStore;
   public readonly events: DurableEventQueue;
+  public readonly recoveryStatus: { recoveredInFlightEvents: number; recoveredAt: string };
   private readonly ownerId: string;
+  private readonly eventRetryPolicy: typeof DEFAULT_EVENT_RETRY_POLICY;
+  private readonly manualReviewClient: ManualReviewDeliveryClient;
   private readonly latestInboundByProspect = new Map<string, string>();
   private readonly approvedPilotOrders = new Set<string>();
+  private readonly approvedManualReviews = new Set<string>();
   public readonly notifications: string[] = [];
+
+  private shuttingDown = false;
+  private activeProcessingCount = 0;
+  private shutdownPromise: Promise<void> | null = null;
+  private shutdownResolve: (() => void) | null = null;
+
+  async shutdown(): Promise<void> {
+    if (this.shuttingDown) {
+      if (this.activeProcessingCount === 0) return Promise.resolve();
+      if (!this.shutdownPromise) {
+        this.shutdownPromise = new Promise((resolve) => {
+          this.shutdownResolve = resolve;
+        });
+      }
+      return this.shutdownPromise;
+    }
+    this.shuttingDown = true;
+    this.shutdownPromise = new Promise((resolve) => {
+      this.shutdownResolve = resolve;
+    });
+    if (this.activeProcessingCount === 0) {
+      this.shutdownResolve?.();
+      this.shutdownResolve = null;
+      return Promise.resolve();
+    }
+
+    return this.shutdownPromise;
+  }
+
+  private finishActiveProcessing(): void {
+    this.activeProcessingCount -= 1;
+    if (this.shuttingDown && this.activeProcessingCount === 0) {
+      this.shutdownResolve?.();
+      this.shutdownResolve = null;
+    }
+  }
+
+  private routeEvent(eventType: string):
+    | { agentId: 'lead-operator' | 'conversation' | 'outreach' | 'pilot-delivery'; trigger: string }
+    | undefined {
+    switch (eventType) {
+      case 'manual_trigger':
+        return { agentId: 'lead-operator', trigger: 'manual' };
+      case 'inbound_event':
+      case 'owner_approval_decision':
+      case 'rule_change':
+      case 'pilot_status_change':
+      case 'new_prospect':
+        return { agentId: 'lead-operator', trigger: eventType };
+      case 'prospect_reply_received':
+        return { agentId: 'conversation', trigger: 'prospect_reply_received' };
+      case 'pipeline_heartbeat':
+        return { agentId: 'lead-operator', trigger: 'pipeline_heartbeat' };
+      case 'weekly_summary':
+        return { agentId: 'lead-operator', trigger: 'weekly_summary' };
+      case 'followup_due':
+        return { agentId: 'outreach', trigger: 'followup_due' };
+      case 'pilot_approved':
+        return { agentId: 'pilot-delivery', trigger: 'pilot_approved' };
+      case 'poll_order_status':
+        return { agentId: 'pilot-delivery', trigger: 'poll_order_status' };
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * Claims and processes the next due durable event. Callers do not claim events first.
+   * Awaiting-approval events remain processing until an owner decision resumes them.
+   */
+  async processNextEvent(virtualNowIso: string = new Date().toISOString()):
+    Promise<ExecutionResult | false> {
+    if (this.shuttingDown) return false;
+    if (this.deps.killSwitch.isEngaged()) return false;
+
+    const event = this.events.claimNextDue(virtualNowIso);
+    if (!event) return false;
+
+    this.activeProcessingCount += 1;
+    try {
+      const route = this.routeEvent(event.eventType);
+      if (!route) {
+        this.events.markFailed(event.eventId, `Unsupported event type: ${event.eventType}`);
+        return false;
+      }
+
+      const prospectId = event.prospectId ?? undefined;
+      let productId = typeof event.payload.productId === 'string'
+        ? event.payload.productId
+        : undefined;
+      if (prospectId && !productId) {
+        productId = this.getProspectRow(prospectId).product_id;
+      }
+      const prompt = typeof event.payload.prompt === 'string'
+        ? event.payload.prompt
+        : typeof event.payload.reason === 'string'
+          ? event.payload.reason
+          : `Process ${event.eventType} event ${event.eventId}.`;
+
+      const result = await this.runAgent({
+        agentId: route.agentId,
+        runId: typeof event.payload.runId === 'string' ? event.payload.runId : undefined,
+        eventId: event.eventId,
+        trigger: route.trigger,
+        prospectId,
+        productId,
+        simulatedDay: typeof event.payload.simulatedDay === 'number'
+          ? event.payload.simulatedDay
+          : undefined,
+        userPrompt: prompt
+      });
+
+      if (result.status === 'completed') {
+        this.events.markCompleted(event.eventId);
+      } else if (result.status === 'awaiting_approval') {
+        // Leave processing until owner approval resume or the approval is reconciled.
+      } else if (
+        result.status === 'provider_error' &&
+        result.turnsExecuted === 0 &&
+        result.traceCount === 1
+      ) {
+        const retryDelay = Math.min(
+          this.eventRetryPolicy.initialDelayMs * 2 ** Math.max(0, event.attempts - 1),
+          this.eventRetryPolicy.maxDelayMs
+        );
+        const retryAt = new Date(Date.parse(virtualNowIso) + retryDelay).toISOString();
+        this.events.retryOrFail({
+          eventId: event.eventId,
+          errorMessage: result.reason,
+          retryAt,
+          maxAttempts: this.eventRetryPolicy.maxAttempts
+        });
+      } else if (result.status === 'stopped_by_kill_switch') {
+        this.events.resetToPending(event.eventId, result.reason);
+      } else {
+        this.events.markFailed(event.eventId, result.reason);
+      }
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.events.markFailed(event.eventId, message);
+      throw err;
+    } finally {
+      this.finishActiveProcessing();
+    }
+  }
+
 
   constructor(private readonly deps: WorkflowDeps) {
     this.ownerId = deps.ownerId ?? 'alex-rivera';
+    this.eventRetryPolicy = {
+      ...DEFAULT_EVENT_RETRY_POLICY,
+      ...deps.eventRetryPolicy
+    };
+    if (
+      !Number.isInteger(this.eventRetryPolicy.maxAttempts) ||
+      this.eventRetryPolicy.maxAttempts < 1 ||
+      !Number.isInteger(this.eventRetryPolicy.initialDelayMs) ||
+      this.eventRetryPolicy.initialDelayMs < 1 ||
+      !Number.isInteger(this.eventRetryPolicy.maxDelayMs) ||
+      this.eventRetryPolicy.maxDelayMs < this.eventRetryPolicy.initialDelayMs
+    ) {
+      throw new Error('Event retry policy must use positive attempts and bounded positive delays.');
+    }
+    this.manualReviewClient = deps.manualReviewClient ??
+      new ManualReviewDeliveryClient(deps.opDb, new SandboxManualReviewTransport());
     this.memory = new ScopedMemoryStore(deps.opDb);
     this.events = new DurableEventQueue(deps.opDb);
+    this.recoveryStatus = {
+      recoveredInFlightEvents: this.events.recoverInFlight(),
+      recoveredAt: new Date().toISOString()
+    };
+    for (const message of deps.mail.listAll()) {
+      if (message.status === 'received') {
+        this.latestInboundByProspect.set(message.prospectId, message.body);
+      }
+    }
 
     // Record canonical owner & product version snapshots into SQLite for audit history.
     this.deps.opDb.recordOwnerVersion(this.getOwner());
@@ -97,6 +297,19 @@ export class OperatorWorkflow {
     const product = this.deps.bundle.products.get(productId);
     if (!product) throw new Error(`Product "${productId}" not found in registry bundle.`);
     return product;
+  }
+
+  getWorldToolPolicy(agentId: string, toolName: string): PolicyTier {
+    const permission = this.deps.bundle.agents.get(agentId)?.allowedTools.find(
+      (tool) => tool.name === toolName
+    );
+    if (
+      permission?.policyTier === 'act' ||
+      permission?.policyTier === 'act_and_notify'
+    ) {
+      return permission.policyTier;
+    }
+    return 'never';
   }
 
   seedProspect(seed: ProspectSeed): void {
@@ -125,9 +338,29 @@ export class OperatorWorkflow {
         seed.approvedForContact === false ? 0 : 1,
         seed.productId,
         JSON.stringify(seed.hiddenFacts ?? []),
-        JSON.stringify(seed.metadata ?? {}),
+        JSON.stringify({
+          ...seed.metadata,
+          ...(seed.qualifiedForGoal === undefined
+            ? {}
+            : { qualifiedForGoal: seed.qualifiedForGoal })
+        }),
         now
       );
+  }
+
+  private isProspectQualifiedForGoal(prospectId: string): boolean {
+    const row = this.deps.opDb.db
+      .prepare('SELECT metadata_json FROM prospects WHERE id = ?')
+      .get(prospectId) as { metadata_json: string } | undefined;
+    if (!row) throw new Error(`Prospect not found: ${prospectId}`);
+    const metadata = JSON.parse(row.metadata_json) as unknown;
+    return (
+      typeof metadata === 'object' &&
+      metadata !== null &&
+      !Array.isArray(metadata) &&
+      'qualifiedForGoal' in metadata &&
+      metadata.qualifiedForGoal === true
+    );
   }
 
   getProspectRow(prospectId: string): {
@@ -142,6 +375,7 @@ export class OperatorWorkflow {
     hours_since_last_outbound: number | null;
     unanswered_outbound_count: number;
     pilot_accepted: number;
+    review_accepted: number;
     approved_discount_percent: number;
   } {
     const row = this.deps.opDb.db
@@ -159,6 +393,7 @@ export class OperatorWorkflow {
           hours_since_last_outbound: number | null;
           unanswered_outbound_count: number;
           pilot_accepted: number;
+          review_accepted: number;
           approved_discount_percent: number;
         }
       | undefined;
@@ -177,6 +412,8 @@ export class OperatorWorkflow {
       unansweredOutboundCount: row.unanswered_outbound_count,
       pilotAcceptedByProspect: row.pilot_accepted === 1,
       hasApprovedPilotOrder: this.approvedPilotOrders.has(row.id),
+      reviewAcceptedByProspect: row.review_accepted === 1,
+      hasApprovedReviewIntake: this.approvedManualReviews.has(row.id),
       latestInboundMessage: this.latestInboundByProspect.get(row.id),
       approvedDiscountPercent: row.approved_discount_percent
     };
@@ -194,10 +431,16 @@ export class OperatorWorkflow {
     });
   }
 
-  recordInboundReply(prospectId: string, subject: string, body: string, createdAt?: string): void {
+  recordInboundReply(
+    prospectId: string,
+    subject: string,
+    body: string,
+    createdAt?: string,
+    messageId?: string
+  ): void {
     const p = this.getProspectRow(prospectId);
-    this.latestInboundByProspect.set(prospectId, body);
     this.deps.mail.recordInbound({
+      id: messageId,
       prospectId,
       from: p.sandbox_email,
       to: this.getOwner().contactSandboxAddress,
@@ -205,6 +448,7 @@ export class OperatorWorkflow {
       body,
       createdAt
     });
+    this.latestInboundByProspect.set(prospectId, body);
     // Reply resets unanswered outbound count
     this.deps.opDb.db
       .prepare('UPDATE prospects SET unanswered_outbound_count = 0, updated_at = ? WHERE id = ?')
@@ -214,6 +458,15 @@ export class OperatorWorkflow {
   markPilotAccepted(prospectId: string): void {
     this.deps.opDb.db
       .prepare('UPDATE prospects SET pilot_accepted = 1, updated_at = ? WHERE id = ?')
+      .run(new Date().toISOString(), prospectId);
+  }
+
+  markReviewAccepted(prospectId: string): void {
+    if (this.getProspectRow(prospectId).opted_out === 1) {
+      throw new Error('Cannot record review consent for an opted-out prospect.');
+    }
+    this.deps.opDb.db
+      .prepare('UPDATE prospects SET review_accepted = 1, updated_at = ? WHERE id = ?')
       .run(new Date().toISOString(), prospectId);
   }
 
@@ -274,9 +527,21 @@ export class OperatorWorkflow {
   reportGoal(elapsedWeeks: number): GoalStatusReport {
     return evaluateGoalProgress(
       this.getOwner(),
-      this.deps.calendar.countUniqueProspectsBooked(),
+      this.deps.calendar.countUniqueQualifiedProspectsBooked(),
       elapsedWeeks
     );
+  }
+
+  getQualifiedCallGoalSnapshot(): QualifiedCallGoalSnapshot {
+    const { metric, target } = this.getOwner().goal;
+    const actual = this.deps.calendar.countUniqueQualifiedProspectsBooked();
+    return {
+      metric,
+      target,
+      actual,
+      remaining: Math.max(0, target - actual),
+      achieved: actual >= target
+    };
   }
 
   private buildTools(): Record<string, ToolHandler> {
@@ -411,15 +676,6 @@ export class OperatorWorkflow {
           ownerVersion: ctx.owner.version,
           idempotencyKey: idk
         });
-        if (!sent.deduplicated) {
-          this.deps.opDb.db
-            .prepare(
-              `UPDATE prospects
-               SET hours_since_last_outbound = 0, unanswered_outbound_count = unanswered_outbound_count + 1, updated_at = ?
-               WHERE id = ?`
-            )
-            .run(new Date().toISOString(), p.id);
-        }
         return {
           ok: true,
           summary: sent.deduplicated
@@ -436,7 +692,8 @@ export class OperatorWorkflow {
           contactEmail: p.sandbox_email,
           slotIso: String(args.slotIso ?? '2026-12-28T15:00:00Z'),
           productId: ctx.product?.id ?? p.product_id,
-          notes: String(args.notes ?? '')
+          notes: String(args.notes ?? ''),
+          qualified: this.isProspectQualifiedForGoal(p.id)
         });
         if (!res.deduplicated && p.pipeline_status === 'in_conversation') {
           this.transitionStage(p.id, 'call_booked', 'Discovery call booked in sandbox calendar.', ctx.agent.id);
@@ -454,6 +711,12 @@ export class OperatorWorkflow {
       submit_pilot_order: async (args, ctx) => {
         if (!ctx.prospectId || !ctx.product) {
           return { ok: false, summary: 'Missing prospectId or product for pilot submission.' };
+        }
+        if (ctx.product.deliveryChannel.type !== 'factory_contract_v1') {
+          return {
+            ok: false,
+            summary: `Product "${ctx.product.id}" does not use the Factory pilot-order channel.`
+          };
         }
         const p = this.getProspectRow(ctx.prospectId);
         const res = await this.deps.deliveryClient.submitPilotWithRecovery({
@@ -481,6 +744,70 @@ export class OperatorWorkflow {
         const status = await this.deps.deliveryClient.trackOrderStatus(String(args.orderId));
         return { ok: true, summary: `Order ${status.order_id} is ${status.state}.`, data: status };
       },
+      submit_review_intake: async (args, ctx) => {
+        if (!ctx.prospectId || !ctx.product) {
+          return { ok: false, summary: 'Missing prospectId or product for manual review intake.' };
+        }
+        if (ctx.product.deliveryChannel.type !== 'manual_review_service') {
+          return {
+            ok: false,
+            summary: `Product "${ctx.product.id}" does not use the manual-review channel.`
+          };
+        }
+        const p = this.getProspectRow(ctx.prospectId);
+        if (p.review_accepted !== 1) {
+          return { ok: false, summary: 'Prospect consent is required before review intake submission.' };
+        }
+        const approvalId = String(args.approvalId ?? '');
+        const approval = this.deps.approvals.getById(approvalId);
+        if (!approval || approval.status !== 'approved') {
+          return { ok: false, summary: 'Recorded owner approval is required before review intake submission.' };
+        }
+        const reviewScope = String(args.reviewScope ?? '').trim();
+        if (!reviewScope) {
+          return { ok: false, summary: 'Review scope is required.' };
+        }
+        const requiredInfo = typeof args.requiredInfo === 'object' && args.requiredInfo !== null
+          ? args.requiredInfo as Record<string, unknown>
+          : {};
+        if (Object.keys(requiredInfo).length === 0) {
+          return { ok: false, summary: 'Required review-intake information must be provided.' };
+        }
+        const res = await this.manualReviewClient.submitIntake({
+          intakeId: String(args.intakeId ?? `review-${p.id}`),
+          runId: ctx.runId,
+          prospectId: p.id,
+          product: ctx.product,
+          approvalId: approval.id,
+          reviewScope,
+          requiredInfo
+        });
+        if (!res.deduplicated && p.pipeline_status === 'pilot_approved') {
+          this.transitionStage(p.id, 'review_submitted', `Submitted manual review intake ${res.intake.intakeId}.`, ctx.agent.id);
+        }
+        return {
+          ok: true,
+          summary: `Manual review intake ${res.intake.intakeId}: ${res.intake.status}.`,
+          data: res.intake
+        };
+      },
+      check_review_status: async (args, ctx) => {
+        if (!ctx.product || ctx.product.deliveryChannel.type !== 'manual_review_service') {
+          return { ok: false, summary: 'check_review_status is only valid for a manual-review product.' };
+        }
+        const intakeId = String(args.intakeId ?? '');
+        if (!intakeId) return { ok: false, summary: 'intakeId is required.' };
+        const intake = await this.manualReviewClient.checkStatus(intakeId);
+        if (ctx.prospectId && ['approved', 'rejected', 'failed'].includes(intake.status)) {
+          const row = this.getProspectRow(ctx.prospectId);
+          if (row.product_id === intake.productId) {
+            if (intake.status === 'approved' && row.pipeline_status === 'review_submitted') {
+              this.transitionStage(ctx.prospectId, 'review_approved', `Manual review approved: ${intake.intakeId}.`, ctx.agent.id);
+            }
+          }
+        }
+        return { ok: true, summary: `Manual review ${intake.intakeId}: ${intake.status}.`, data: intake };
+      },
       update_pipeline_state: async (args, ctx) => {
         if (!ctx.prospectId) return { ok: false, summary: 'No prospectId provided.' };
         this.transitionStage(
@@ -497,10 +824,27 @@ export class OperatorWorkflow {
           .all() as Array<{ pipeline_status: string; cnt: number }>;
         return { ok: true, summary: 'Read aggregate pipeline summary.', data: rows };
       },
-      delegate_to_specialist: async (args) => ({
-        ok: true,
-        summary: `Delegated task to specialist "${String(args.targetAgent)}".`
-      }),
+      delegate_to_specialist: async (args, ctx) => {
+        const targetAgentId = String(args.targetAgent);
+        const agent = this.deps.bundle.agents.get(targetAgentId);
+        if (!agent) return { ok: false, summary: `Specialist "${targetAgentId}" not found.` };
+        if (agent.abstract) return { ok: false, summary: `Specialist "${targetAgentId}" is abstract.` };
+
+        const result = await this.runAgent({
+          agentId: targetAgentId,
+          eventId: ctx.eventId,
+          trigger: 'delegation',
+          prospectId: ctx.prospectId,
+          productId: ctx.product?.id,
+          userPrompt: String(args.task ?? 'Execute delegated task.')
+        });
+
+        return {
+          ok: result.status === 'completed',
+          summary: `Delegated to "${targetAgentId}": ${result.status}`,
+          data: { status: result.status, finalText: result.finalText }
+        };
+      },
       update_goal_forecast: async (args) => {
         const rec = this.recordForecast({
           label: String(args.label ?? 'weekly'),
@@ -551,12 +895,15 @@ export class OperatorWorkflow {
 
   async runAgent(input: {
     agentId: string;
+    runId?: string;
     eventId: string;
     trigger: string;
     prospectId?: string;
     productId?: string;
     simulatedDay?: number;
     userPrompt: string;
+    dynamicTools?: DynamicAgentTool[];
+    signal?: AbortSignal;
     onApprovalRequired?: (cp: RunCheckpoint) => void;
   }): Promise<ExecutionResult> {
     const agent = this.deps.bundle.agents.get(input.agentId);
@@ -597,6 +944,7 @@ export class OperatorWorkflow {
     }
 
     return executor.run({
+      runId: input.runId,
       eventId: input.eventId,
       trigger: input.trigger,
       agent,
@@ -605,7 +953,9 @@ export class OperatorWorkflow {
       prospectId: input.prospectId,
       simulatedDay: input.simulatedDay,
       userPrompt: input.userPrompt,
-      dynamicSources
+      dynamicSources,
+      dynamicTools: input.dynamicTools,
+      signal: input.signal
     });
   }
 
@@ -613,18 +963,100 @@ export class OperatorWorkflow {
     approvalId: string;
     approved: boolean;
     note?: string;
+    decidingOwnerId?: string;
+    signal?: AbortSignal;
+    dynamicToolsForRun?: (
+      runId: string,
+      agentId: string
+    ) => Promise<DynamicAgentTool[]> | DynamicAgentTool[];
   }): Promise<ExecutionResult> {
+    const decidingOwnerId = input.decidingOwnerId ?? this.ownerId;
+    if (decidingOwnerId !== this.ownerId) {
+      throw new Error(`Unauthorized approval decision: owner "${decidingOwnerId}" is not the registered owner.`);
+    }
+
+    const existing = this.deps.approvals.getById(input.approvalId);
+    if (!existing) throw new Error(`Approval not found: ${input.approvalId}`);
+
+    // A finalized approval is a decision, not permission to replay its checkpoint.
+    // The external action may have executed before the crash. Reconciliation is required.
+    if (existing.status !== 'pending') {
+      if (existing.finalActionResult) {
+        const status = existing.finalActionResult as ExecutionResult['status'];
+        return {
+          runId: existing.runId,
+          eventId: existing.eventId,
+          status,
+          turnsExecuted: 0,
+          reason: existing.status === 'approved'
+            ? 'Approved decision already reconciled.'
+            : 'Approval decision already denied.',
+          accumulatedCostUsd: 0,
+          traceCount: 0
+        };
+      }
+      return {
+        runId: existing.runId,
+        eventId: existing.eventId,
+        status: 'indeterminate',
+        turnsExecuted: 0,
+        reason: 'Approval was finalized, but execution was interrupted before a durable final result was recorded. Reconcile the external action before retrying.',
+        accumulatedCostUsd: 0,
+        traceCount: 0
+      };
+    }
+
+    if (this.deps.killSwitch.isEngaged()) {
+      const decidedWhilePaused = this.deps.approvals.decide(input.approvalId, {
+        approved: input.approved,
+        approvingOwner: decidingOwnerId,
+        note: input.note
+      });
+      if (decidedWhilePaused.requestedAction === 'submit_review_intake' &&
+        decidedWhilePaused.prospectId &&
+        input.approved) {
+        this.approvedManualReviews.add(decidedWhilePaused.prospectId);
+      }
+      this.deps.approvals.recordFinalResult(input.approvalId, 'stopped_by_kill_switch');
+      if (!input.approved) {
+        this.deps.opDb.markCheckpointStatus(decidedWhilePaused.runId, 'discarded');
+        this.events.markFailed(decidedWhilePaused.eventId, 'Approval denied while kill switch engaged.');
+      }
+      return {
+        runId: decidedWhilePaused.runId,
+        eventId: decidedWhilePaused.eventId,
+        status: 'stopped_by_kill_switch',
+        turnsExecuted: 0,
+        reason: 'Decision was recorded, but the kill switch prevented any action. Explicitly resume before reconciliation.',
+        accumulatedCostUsd: 0,
+        traceCount: 0
+      };
+    }
+
+    if (!existing.checkpoint) {
+      throw new Error(`Approval "${input.approvalId}" has no attached RunCheckpoint.`);
+    }
+    const dynamicTools = input.approved && input.dynamicToolsForRun
+      ? await input.dynamicToolsForRun(existing.runId, existing.checkpoint.agentId)
+      : [];
+
     const decided = this.deps.approvals.decide(input.approvalId, {
       approved: input.approved,
-      approvingOwner: this.ownerId,
+      approvingOwner: decidingOwnerId,
       note: input.note
     });
+
     if (!decided.checkpoint) {
       throw new Error(`Approval "${input.approvalId}" has no attached RunCheckpoint.`);
     }
+
     if (decided.requestedAction === 'submit_pilot_order' && decided.prospectId && input.approved) {
       this.approvedPilotOrders.add(decided.prospectId);
     }
+    if (decided.requestedAction === 'submit_review_intake' && decided.prospectId && input.approved) {
+      this.approvedManualReviews.add(decided.prospectId);
+    }
+
     const agent = this.deps.bundle.agents.get(decided.checkpoint.agentId)!;
     const owner = this.getOwner();
     const product = decided.checkpoint.productId ? this.getProduct(decided.checkpoint.productId) : undefined;
@@ -637,12 +1069,22 @@ export class OperatorWorkflow {
       checkpoint: decided.checkpoint,
       decision: {
         approved: input.approved,
-        decidedBy: this.ownerId,
+        decidedBy: decidingOwnerId,
         note: input.note
-      }
+      },
+      dynamicTools,
+      signal: input.signal
     });
+
     this.deps.approvals.recordFinalResult(input.approvalId, result.status);
     this.deps.opDb.markCheckpointStatus(decided.runId, input.approved ? 'resumed' : 'discarded');
+    if (result.status === 'completed') {
+      this.events.markCompleted(decided.eventId);
+    } else if (result.status === 'awaiting_approval') {
+      // Still pending; leave the event processing for crash-safe checkpoint recovery.
+    } else {
+      this.events.markFailed(decided.eventId, result.reason);
+    }
     return result;
   }
 }

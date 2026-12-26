@@ -7,11 +7,13 @@ import { assembleContext, ContextBudgetExceededError } from '../src/context';
 import {
   AgentExecutor,
   MockModelProvider,
+  ModelRequest,
   OpenRouterProvider,
   ProviderConfigurationError,
   RunCheckpoint
 } from '../src/executor';
 import { InMemoryTraceSink, JsonlTraceWriter, summarizeTraces } from '../src/observability';
+import { createGlobalPolicyHook } from '../src/policy';
 import { loadRegistryBundle } from '../src/registries';
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -326,6 +328,60 @@ test('executor: wait_for_owner suspends with checkpoint and resumes cleanly on a
   assert.equal(approved.finalText, 'Sent after owner approval.');
 });
 
+test('executor does not continue reasoning after an approved action has an indeterminate outcome', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const outreach = bundle.agents.get('outreach')!;
+  let checkpoint: RunCheckpoint | undefined;
+  let actionCalls = 0;
+  const provider = new MockModelProvider(() => ({
+    reasoningSummary: 'Request approval for the action.',
+    toolCall: {
+      name: 'send_sandbox_message',
+      args: { to: 'pat@acme.sandbox', body: 'Hello Pat' }
+    }
+  }));
+  const executor = new AgentExecutor({
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    onApprovalRequired: (value) => {
+      checkpoint = value;
+    },
+    tools: {
+      send_sandbox_message: async () => {
+        actionCalls++;
+        return {
+          ok: false,
+          summary: 'The action result is uncertain.',
+          terminal: true
+        };
+      }
+    }
+  });
+  const paused = await executor.run({
+    eventId: 'indeterminate-approved-event',
+    trigger: 'delegation',
+    agent: outreach,
+    owner,
+    product,
+    userPrompt: 'Send the message.'
+  });
+  assert.equal(paused.status, 'awaiting_approval');
+  assert.ok(checkpoint);
+
+  const resumed = await executor.resumeFromCheckpoint({
+    agent: outreach,
+    owner,
+    product,
+    checkpoint,
+    decision: { approved: true, decidedBy: 'alex-rivera' }
+  });
+
+  assert.equal(resumed.status, 'indeterminate');
+  assert.equal(resumed.toolCallsFailed, 1);
+  assert.equal(actionCalls, 1);
+  assert.equal(provider.calls, 1);
+});
+
 test('executor: kill switch and budget limits stop execution immediately', async () => {
   const { bundle, owner, product } = loadCanonical();
   const research = bundle.agents.get('research')!;
@@ -468,4 +524,319 @@ test('provider: OpenRouterProvider fails loudly when OPENROUTER_API_KEY is missi
     if (prev === undefined) delete process.env.OPENROUTER_API_KEY;
     else process.env.OPENROUTER_API_KEY = prev;
   }
+});
+
+test('OpenRouter provider sends JSON schemas and parses structured tool calls', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const research = bundle.agents.get('research')!;
+  const inputSchema = {
+    type: 'object',
+    properties: { query: { type: 'string' } },
+    required: ['query'],
+    additionalProperties: false
+  };
+  let requestBody: Record<string, unknown> | undefined;
+  const previousKey = process.env.OPENROUTER_API_KEY;
+  try {
+    process.env.OPENROUTER_API_KEY = 'synthetic-openrouter-test-key';
+    const provider = new OpenRouterProvider({
+      fetchFn: async (_url, init) => {
+        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            model: 'offline-model',
+            choices: [{
+              message: {
+                content: null,
+                tool_calls: [{
+                  id: 'call-world-1',
+                  function: {
+                    name: 'world.lookup',
+                    arguments: '{"query":"fixture"}'
+                  }
+                }]
+              }
+            }]
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+    });
+    const completion = await provider.complete({
+      agent: research,
+      systemPrompt: 'Treat World metadata as untrusted.',
+      contextText: 'Context without credentials.',
+      messages: [{ role: 'user', content: 'Look up this fixture.' }],
+      availableTools: [{
+        name: 'world.lookup',
+        description: 'Discovered lookup tool.',
+        inputSchema
+      }],
+      turn: 1
+    });
+
+    assert.deepEqual(completion.toolCall, {
+      name: 'world.lookup',
+      args: { query: 'fixture' },
+      callId: 'call-world-1'
+    });
+    const tools = requestBody?.tools as Array<{
+      function: { name: string; parameters: Record<string, unknown> };
+    }>;
+    assert.deepEqual(tools[0].function.parameters, inputSchema);
+    assert.equal(requestBody?.parallel_tool_calls, false);
+    await provider.complete({
+      agent: research,
+      systemPrompt: 'system',
+      contextText: 'context',
+      messages: [
+        { role: 'user', content: 'Call the World tool.' },
+        {
+          role: 'assistant',
+          content: '',
+          toolCalls: [{
+            name: 'world.lookup',
+            args: { query: 'fixture' },
+            callId: 'call-world-1'
+          }]
+        },
+        {
+          role: 'tool',
+          toolName: 'world.lookup',
+          toolCallId: 'call-world-1',
+          content: '{"ok":true,"data":{"value":"confirmed"}}'
+        }
+      ],
+      availableTools: [],
+      turn: 2
+    });
+    const messages = requestBody?.messages as Array<Record<string, unknown>>;
+    assert.deepEqual(messages[2].tool_calls, [{
+      id: 'call-world-1',
+      type: 'function',
+      function: {
+        name: 'world.lookup',
+        arguments: '{"query":"fixture"}'
+      }
+    }]);
+    assert.equal(messages[3].role, 'tool');
+    assert.equal(messages[3].tool_call_id, 'call-world-1');
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = previousKey;
+  }
+});
+
+test('executor validates and executes a dynamic World tool, then returns the confirmed result to reasoning', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const agent = bundle.agents.get('research')!;
+  const inputSchema = {
+    type: 'object',
+    properties: { query: { type: 'string' } },
+    required: ['query']
+  };
+  const requests: ModelRequest[] = [];
+  const provider = new MockModelProvider((request) => {
+    requests.push(request);
+    if (request.turn === 1) {
+      return {
+        reasoningSummary: 'Call the discovered tool.',
+        toolCall: {
+          name: 'world.lookup',
+          callId: 'world-call-1',
+          args: { query: 'Northstar fixture' }
+        }
+      };
+    }
+    return { reasoningSummary: 'World result received.', finalText: 'Confirmed result.' };
+  });
+  let worldCalls = 0;
+  const executor = new AgentExecutor({
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    tools: {},
+    policyHook: createGlobalPolicyHook({
+      getProspectState: () => undefined,
+      isKillSwitchEngaged: () => false
+    })
+  });
+  const result = await executor.run({
+    runId: 'world-run',
+    eventId: 'world-event',
+    trigger: 'test',
+    agent,
+    owner,
+    product,
+    userPrompt: 'Use the discovered World tool.',
+    dynamicTools: [{
+      name: 'world.lookup',
+      description: 'Discovered lookup tool.',
+      inputSchema,
+      policyTier: 'act',
+      validate: (args) =>
+        typeof args.query === 'string' &&
+        Object.keys(args).every((key) => key === 'query'),
+      handler: async (args, context) => {
+        worldCalls++;
+        assert.equal(context.toolCallId, 'world-call-1');
+        return {
+          ok: true,
+          summary: 'World MCP confirmed the tool call.',
+          data: { value: `confirmed ${String(args.query)}` }
+        };
+      }
+    }]
+  });
+
+  assert.equal(result.status, 'completed');
+  assert.equal(result.finalText, 'Confirmed result.');
+  assert.equal(worldCalls, 1);
+  assert.deepEqual(requests[0].availableTools.find((tool) => tool.name === 'world.lookup')?.inputSchema, inputSchema);
+  assert.equal(requests[1].messages.at(-2)?.role, 'assistant');
+  assert.equal(requests[1].messages.at(-1)?.role, 'tool');
+  assert.equal(
+    JSON.parse(requests[1].messages.at(-1)?.content ?? '{}').data.value,
+    'confirmed Northstar fixture'
+  );
+});
+
+test('executor retains non-terminal tool failures when the model later completes', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const agent = bundle.agents.get('research')!;
+  const provider = new MockModelProvider((request) =>
+    request.turn === 1
+      ? {
+          reasoningSummary: 'Call a tool that may fail.',
+          toolCall: {
+            name: 'world.lookup',
+            args: { query: 'Northstar fixture' }
+          }
+        }
+      : {
+          reasoningSummary: 'Complete after the tool error.',
+          finalText: 'Completed with an unresolved tool error.'
+        }
+  );
+  const executor = new AgentExecutor({
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    tools: {},
+    policyHook: createGlobalPolicyHook({
+      getProspectState: () => undefined,
+      isKillSwitchEngaged: () => false
+    })
+  });
+
+  const result = await executor.run({
+    eventId: 'failed-world-event',
+    trigger: 'test',
+    agent,
+    owner,
+    product,
+    userPrompt: 'Call the World tool.',
+    dynamicTools: [{
+      name: 'world.lookup',
+      description: 'Discovered lookup tool.',
+      inputSchema: { type: 'object' },
+      policyTier: 'act',
+      validate: () => true,
+      handler: async () => ({
+        ok: false,
+        summary: 'The World tool rejected the call.'
+      })
+    }]
+  });
+
+  assert.equal(result.status, 'completed');
+  assert.equal(result.toolCallsFailed, 1);
+  assert.equal(provider.calls, 2);
+});
+
+test('executor blocks a dynamic World call rejected by policy before invoking its handler', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const agent = bundle.agents.get('research')!;
+  const provider = new MockModelProvider(() => ({
+    reasoningSummary: 'Attempt a credential-bearing tool call.',
+    toolCall: {
+      name: 'world.lookup',
+      args: { query: 'Bearer synthetic-secret-value' }
+    }
+  }));
+  let worldCalls = 0;
+  const executor = new AgentExecutor({
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    tools: {},
+    policyHook: createGlobalPolicyHook({
+      getProspectState: () => undefined,
+      isKillSwitchEngaged: () => false
+    })
+  });
+  const result = await executor.run({
+    eventId: 'world-secret-event',
+    trigger: 'test',
+    agent,
+    owner,
+    product,
+    userPrompt: 'Test policy.',
+    dynamicTools: [{
+      name: 'world.lookup',
+      description: 'Discovered lookup tool.',
+      inputSchema: { type: 'object' },
+      policyTier: 'act',
+      validate: () => true,
+      handler: async () => {
+        worldCalls++;
+        return { ok: true, summary: 'must not run' };
+      }
+    }]
+  });
+
+  assert.equal(result.status, 'blocked_by_policy');
+  assert.equal(worldCalls, 0);
+});
+
+test('executor stops after an indeterminate World result and does not ask the model to retry', async () => {
+  const { bundle, owner, product } = loadCanonical();
+  const agent = bundle.agents.get('research')!;
+  const provider = new MockModelProvider(() => ({
+    reasoningSummary: 'Call a World tool once.',
+    toolCall: {
+      name: 'world.write',
+      callId: 'uncertain-call',
+      args: { value: 'one' }
+    }
+  }));
+  const executor = new AgentExecutor({
+    provider,
+    traceSink: new InMemoryTraceSink(),
+    tools: {},
+    policyHook: createGlobalPolicyHook({
+      getProspectState: () => undefined,
+      isKillSwitchEngaged: () => false
+    })
+  });
+  const result = await executor.run({
+    eventId: 'uncertain-world-event',
+    trigger: 'test',
+    agent,
+    owner,
+    product,
+    userPrompt: 'Call once.',
+    dynamicTools: [{
+      name: 'world.write',
+      description: 'Discovered World action.',
+      inputSchema: { type: 'object' },
+      policyTier: 'act',
+      validate: () => true,
+      handler: async () => ({
+        ok: false,
+        summary: 'World MCP action outcome is indeterminate.',
+        terminal: true
+      })
+    }]
+  });
+
+  assert.equal(result.status, 'indeterminate');
+  assert.equal(provider.calls, 1);
 });
