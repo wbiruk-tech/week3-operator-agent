@@ -1,8 +1,9 @@
 # Northstar Operator Agent — Failure Modes
 
-This document describes implemented local failure handling. It does not describe
-live incidents or guarantee external recovery. Deterministic mock and sandbox tests
-are not evidence of real model or production behavior.
+This document describes implemented local failure handling and, in section 11,
+redacted observed practice/graded incidents. It does not guarantee external
+recovery. Deterministic mock and sandbox tests are not evidence of real model or
+production behavior.
 
 ## 1. Invalid or inconsistent registry data
 
@@ -150,8 +151,9 @@ are not evidence of real model or production behavior.
   call with UnverifiedContractError`; `test/executor.test.ts` —
   `provider: OpenRouterProvider fails loudly when OPENROUTER_API_KEY is missing or
   placeholder`.
-- **Limitation:** No live OpenRouter tool execution, live Factory endpoint, or live
-  Friday SimHours contract/check is implemented or verified.
+- **Limitation:** OpenRouter calls and Relay/SimHours messages were observed in
+  practice/graded records, but successful end-to-end tool work, live Factory
+  delivery, and current Friday contract compatibility are not verified.
 
 ## 10. Missing market replay and evaluation capabilities
 
@@ -171,3 +173,35 @@ are not evidence of real model or production behavior.
   real customer outcomes. The same-code before/after comparison is a comparison
   demonstration, not evidence of a code-fix improvement. Scheduled owner-priority
   text is not semantically interpreted by the mock provider.
+
+  ## 11. Observed practice and graded-run failures
+
+  The following are real, redacted observations from local traces and durable
+  Relay replies, not simulated tests. The sanitized source extract is
+  [`traces/operator-run-observations.json`](../traces/operator-run-observations.json).
+  No credentials, raw arguments, messages, or personal data are included.
+
+  | Source/run | Observed failure | Evidence boundary |
+  |---|---|---|
+  | Practice `01a2b36f` | `p1-mail` was replied `handled` under the mock provider, but its trace had no proposed tool call. | Historical false success under earlier behavior; not evidence of World action. |
+  | Practice `01a2b388` | `start_session` was rejected after `update_pipeline_state` (4) and `record_opt_out` (1) returned `No prospectId provided.` `p1-mail` was deferred because no accepted run existed; a changed repeat conflicted on idempotency. | The saved Relay response was `deferred`, not `tool_error`. A later stop reply was `stopped`; this is not a successful graded run. |
+  | Graded `01a2b3a4` | `MW-01` through `MW-03` were deferred at the Lead's 8-turn limit. Trace-reported cost per event was about USD 0.009–0.010, below the USD 2 cost cap. | No successful final graded outcome or terminal stop result is recorded. |
+  | Graded `01a2b3aa` | `MW-01` was deferred for tool failures; `MW-02`, `MW-03`, `MW-05`, and `MW-06` hit the 8-turn limit; `MW-04` had provider error `fetch failed`. | No successful final graded outcome or terminal stop result is recorded. |
+  | Graded `01a2b3af` | `start_session` was rejected because the client already had an open World session. Later event replies were deferred; matching model traces were unavailable. | Exact delivery causes and terminal run status remain unknown. |
+  | Unattributed live record | A read-only metadata snapshot contained one indeterminate Relay message at `2026-12-26T19:19:20.488Z`. | It was not safely attributed to a run; the external outcome is unknown. No completion is inferred. |
+
+  The earlier user-reported SimHours contract check also failed `describe`
+  output-schema checks, `start_session`, `deliver`, and `stop`; `status` passed.
+  The local `describe` response and safe-mode replies were subsequently changed,
+  but no later live contract check is evidenced here. Do not claim the live
+  contract now passes.
+
+  The recorded eight-turn failures predate the later Lead Operator configuration
+  increase from 8 to 10 turns. No live run verifies whether that change resolves
+  the observed deferrals; the increase also does not resolve the separate tool
+  errors or provider failure.
+
+  These incidents show that a provider can return tool proposals while local
+  context/handler errors, provider fetch failures, turn limits, or session
+  conflicts still prevent useful work. They do not establish a successful live
+  World action, a completed graded Market Week, or current live-run status.

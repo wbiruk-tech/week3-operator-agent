@@ -1,30 +1,41 @@
-# Northstar Operator Agent: Autonomy
+# Northstar Operator Agent — Autonomy
 
-## Model and levels
+Autonomy describes how much work proceeds without owner involvement; it is not
+proof of model capability or safety. Northstar is a registry-driven local
+workflow with automatic event scheduling, specialist delegation, durable
+approvals, opt-out protection, and a file-backed kill switch. It is not
+production-ready or L5.
 
-Feng, McDonald, and Zhang define autonomy as how much an agent operates without user involvement. Autonomy is a design choice—not model capability or proven safety. Higher autonomy may improve efficiency while increasing risks from errors, privacy loss, and consequential actions.
+## What may act, wait, or never act
 
-- **L1 — User as operator:** User directs each task; agent assists.
-- **L2 — User as collaborator:** User and agent plan, execute, and delegate together.
-- **L3 — User as consultant:** Agent does most work and seeks advice when needed.
-- **L4 — User as approver:** Agent handles lower-risk work; owner approves consequential actions.
-- **L5 — User as observer:** Agent operates with minimal routine user involvement.
+| Policy tier | Runtime behavior | Existing trace evidence |
+|---|---|---|
+| `act` — bounded autonomous work | Executes an allow-listed tool after policy checks. This is appropriate only for actions permitted by owner rules; it does not mean arbitrary external actions. | **Replay only:** [Stage 1 trace extract](../traces/stage1-replay-policy-examples.json), source line 76 shows `update_pipeline_state` succeeded under `act`. |
+| `act_and_notify` — act and notify | Executes the permitted action and notifies/records it for owner visibility. | **Replay only:** same extract, source line 116 shows `record_opt_out` succeeded under `act_and_notify`. |
+| `wait_for_owner` — pause for approval | Saves a checkpoint and waits for an explicit durable decision; an approved action rechecks policy before execution. | **Replay only:** same extract, lines 78–79 show `awaiting_approval`, then `approval_granted`. |
+| `never` — refuse | Blocks the proposed action. Locked prohibitions cannot be weakened by an agent or hook. | **Replay only:** same extract, source line 120 shows a sandbox send blocked under `never`. |
 
-## Northstar today
+These are deterministic fictional replay traces, not live safety guarantees.
+The approved replay send stayed in the sandbox. **No live trace demonstrates
+successful World/Factory/customer action or end-to-end stop latency.** The
+sanitized observed live failures are listed in
+[operator run observations](../traces/operator-run-observations.json); they are
+not positive autonomy evidence.
 
-Northstar combines specialist collaboration (L2) with automatic local event scheduling. The normal runtime wakes for queued work, claims only due events, dispatches them through the existing workflow and policy checks, and waits for active processing during shutdown. SQLite persists scheduled events, checkpoints, approvals, sandbox messages, calendar bookings, and action idempotency records. Startup recovers ordinary in-flight events while preserving checkpointed owner approvals.
+The owner can inspect, approve, or reject durable requests and pause/resume the
+local kill switch. `opted_out` is terminal in the workflow; a re-initiation
+path is not implemented. On shutdown, the scheduler stops claiming new work
+and waits for active processing. These are implementation claims supported by
+local tests, not live multi-system guarantees.
 
-Only provider failures before a successful model turn or tool action are automatically retried. Retries use bounded exponential backoff and stop after three attempts; other failures remain terminal and visible. Calendar bookings persist across restart, deduplicate the same prospect and time instant, and reject a time instant already booked by another prospect. Goal progress counts distinct prospects with qualified bookings and reports the configured target, remaining calls, and achieved state.
+## Assessment
 
-Owner controls include twelve rules (R01–R12), protected opt-outs, approvals, SQLite checkpoints, and a kill switch. Rules cover prospect approval and contact limits, pricing and evidence, privacy, prompt injection, and emergency stops. Re-initiation after opt-out is not implemented. The CLI now lists/inspects/approves/rejects durable approvals and pauses/resumes the kill switch.
+Northstar combines specialist collaboration with bounded local autonomy (roughly
+L2–L4 depending on the action). Consequential sends, pilot submissions, and
+other approval-required actions wait for the owner. Never-tier actions are
+blocked. Local replay and tests do not justify unattended operation, real
+customer contact, or a claim of safe live autonomy.
 
-Northstar is **not L5 or production-ready**. Local scheduler, retry, restart, calendar, and goal behavior are exercised with deterministic mocks and a controllable clock; this does not demonstrate real-LLM reasoning, real customer outcomes, or reliable external services. Live mail, Factory delivery, and SimHours integrations are unverified. Calendar conflict handling is exact-instant only; business hours and wider availability constraints are not configured. Automated outcome learning remains missing. The mock provider does not interpret all natural-language owner priorities. Local safeguards and evaluation results do not establish safe unattended operation.
-
-Live Relay compatibility and live health/contract verification are unresolved.
-Local Operator `describe` tests prove only the local handler and test envelope,
-not acceptance of the endpoint response by SimHours. The submission window may
-be closed, and no live practice or graded transaction is claimed.
-
-The local end-to-end Stage 3 demonstration is `npm.cmd run stage3:demo`. It uses temporary SQLite state and makes no external service calls. The normal `npm.cmd start` entrypoint starts the scheduler, while programmatic `createRuntime()` callers must explicitly start it.
-
-**Reference:** Feng, K. J. Kevin, David W. McDonald, and Amy X. Zhang. “Levels of Autonomy for AI Agents.” *arXiv:2506.12469*, 2025. https://arxiv.org/abs/2506.12469
+**Reference:** Feng, K. J. Kevin, David W. McDonald, and Amy X. Zhang. “Levels
+of Autonomy for AI Agents.” *arXiv:2506.12469*, 2025.
+https://arxiv.org/abs/2506.12469

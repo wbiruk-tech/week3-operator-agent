@@ -14,8 +14,11 @@ Evidence classifications:
 4. **Live external evidence** — official live observation or contract evidence;
    used only when present.
 
-No live external evidence is currently available for provider billing, Relay,
-Factory, manual review, Friday SimHours, Interim admission, or Market Week.
+Redacted summaries of existing practice/graded records and a user-reported
+SimHours portal check are available for OpenRouter and Relay. They show failed
+or deferred work, not a successful live external action or completed Market
+Week. Provider billing, Factory, manual review, Friday contract compatibility,
+and Interim admission remain unverified.
 
 ## Three assessments
 
@@ -47,26 +50,26 @@ artifacts. Passing tests do not prove live external or Market Week outcomes.
 | Policy tiers, approvals and kill switch | [policy engine](./src/policy/engine.ts), [kill switch](./src/approvals/kill_switch.ts), [owner controls test](./test/owner_controls.test.ts) | Implemented functionality; local automated test | Twelve-rule local enforcement, approval decisions and persistent pause/resume. | Live stop latency or live safety across external systems. | MISSING live stop-within-seconds benchmark and live action coverage. |
 | Product 1 sandbox delivery | [factory delivery](./src/integrations/factory_delivery.ts), [Product 1 registry](./registries/products/halden-trail-delivery-harness.json), [workflow.test](./test/workflow.test.ts) | Implemented functionality; local automated test; deterministic mock/sandbox result | Sandbox submit/status reconciliation and local idempotency behavior. | A real Factory contract or live order. | Live Factory evidence is MISSING; Friday contract is UNVERIFIED. |
 | Product 2 local manual review | [manual review delivery](./src/integrations/manual_review_delivery.ts), [Product 2 registry](./registries/products/spec-architecture-readiness-review.json), [manual_review.test](./test/manual_review.test.ts) | Implemented functionality; local automated test | SQLite intake/status lifecycle and mismatch/consent/approval checks. | Real human review or delivery outcome. | Live manual-review evidence is MISSING. |
-| OpenRouter structured tool and billing | [provider](./src/executor/provider.ts), [executor.test](./test/executor.test.ts) | Implemented functionality; local automated test | Payload/schema parsing and missing-key failure behavior in local tests. | Reliable live structured-tool calls or provider billing. | Live provider and cost evidence are MISSING. |
-| Relay/World MCP operator integration | [Relay runtime](./src/integrations/relay_runtime.ts), [Relay tests](./test/relay_runtime.test.ts), [Relay worker tests](./test/relay_worker.test.ts) | Implemented functionality; local automated test | Synthetic Relay/session and replay behavior. | Live Relay compatibility or live envelope acceptance. | Live Relay evidence is MISSING. |
+| OpenRouter structured tool and billing | [provider](./src/executor/provider.ts), [executor.test](./test/executor.test.ts), [sanitized run observations](./traces/operator-run-observations.json) | Implemented functionality; local automated test; observed live provider attempts | Local payload/schema parsing plus live provider traces, proposed tools, tool failures, and provider `fetch failed`. | Reliable end-to-end live work or account billing. | Provider calls were observed, but successful completion and billing are unverified. |
+| Relay/World MCP operator integration | [Relay runtime](./src/integrations/relay_runtime.ts), [Relay tests](./test/relay_runtime.test.ts), [Relay worker tests](./test/relay_worker.test.ts), [sanitized run observations](./traces/operator-run-observations.json) | Implemented functionality; local automated test; observed live Relay messages | Synthetic worker tests plus existing connection/inbox/reply records and a user-reported contract check. | Full live contract compatibility or successful World action. | Replies include failures/deferred work; one record remains unattributed and indeterminate. |
 | 30-prospect 28-day replay | [market replay](./src/market/replay.ts), [prospects](./market/prospects.json), [owner script](./market/owner-script.json), [replay result](./market/results/stage1-replay.jsonl), [market.test](./test/market.test.ts) | Deterministic mock/sandbox result | 30 fictional prospects, six behavior types and 28 virtual days. | Real Market Week traffic or real prospects. | Replay output is not live evidence. |
 | Replay 11 qualified calls, 8 policy blocks and 12 terminal failures | [replay result](./market/results/stage1-replay.jsonl) | Deterministic mock/sandbox result | Exact aggregate values produced by the fictional replay. | Real calls, real refusals or real customer failures. | MISSING corresponding live Market Week records. |
 | Repeated pass^k evaluation | [evaluation runner](./src/evaluation/runner.ts), [evaluation tests](./test/evaluation.test.ts), [Stage 6 report](./evals/results/stage6-final-validation.json) | Local automated test; deterministic mock/sandbox result | Exact pass^k for six local scenarios with k=3. | Real-LLM quality or live customer behavior. | MISSING evaluation provenance and real before/after-fix evidence. |
-| Test totals 110/110 and 190/190 | [package.json](./package.json), [test suite](./test/), [FINAL VALIDATION REPORT](./FINAL_VALIDATION_REPORT.md) | Local automated test | Configured and all-compiled local test scopes. | Live integration or customer outcomes. | Totals must be reported only as local test counts. |
+| Test totals | [package.json](./package.json), [test suite](./test/), [RESULTS](./docs/RESULTS.md) | Previously recorded local automated test | Latest recorded configured suite was 112/112; focused executor/Operator tests 38/38. Earlier all-compiled suite was 190/190. | Live integration or customer outcomes; current rerun for this docs update. | Counts are historical; 190 is explicitly not a current post-change total. |
 | Live cost per prospect/day/agent | [cost observability](./src/observability/tracer.ts), [owner controls](./src/index.ts) | Implemented functionality | Separation of measured, estimated, unavailable and zero-mock values. | Any real provider cost or billing total. | MISSING live-provider usage/billing records. |
 
 ## Known missing artifacts
 
 - Official assignment and grading-rubric PDF/Word artifacts: MISSING.
 - Interim Wednesday world/admission/sealed-scenario evidence: MISSING.
-- Live Friday/Market Week practice or graded-run evidence: MISSING.
-- Full runtime sales-week trace bundle: MISSING.
+- Successful live Friday practice or completed graded-run evidence: MISSING.
+- Redacted failure/deferred run summaries: available at `traces/operator-run-observations.json`; full raw and complete runtime trace bundle: MISSING.
 - Actual per-agent assembled-context dumps: MISSING.
-- Committed weekly memory snapshots: MISSING.
+- Provenance-verified committed weekly memory snapshots: MISSING; see `memory/README.md`.
 - Evaluation provenance directory: MISSING.
 - Real before/after-fix evaluation pairs: MISSING.
 - Live provider usage/billing: MISSING.
-- Live Relay inbox/ACK/reply evidence: MISSING.
+- Complete raw live Relay inbox/ACK/reply evidence: MISSING; sanitized failure/deferred summaries are present, but full envelope compatibility is unresolved.
 - Live Factory submit/status/delivery evidence: MISSING.
 - Live manual-review submission/status evidence: MISSING.
 - Live real-customer messages or prospects: MISSING.

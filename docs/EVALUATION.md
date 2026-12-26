@@ -133,17 +133,20 @@ be described as full semantic compliance with every owner instruction.
 
 ## Current audit evidence
 
-The latest audit verification recorded:
+The latest validation recorded during the implementation session (not rerun for
+the current documentation-only update) was:
 
-- Configured suite: 110/110 passed.
-- All compiled tests: 190/190 passed.
+- Configured suite: 112/112 passed.
+- Focused executor + Operator tests: 38/38 passed.
+- All compiled tests: 190/190 passed in an earlier validation; this is not a
+  current post-change count.
 - Evaluation tests: 12/12 passed.
 - Market/replay tests: 6/6 passed.
 - Operations tests: 7/7 passed.
 - Owner-control tests: 5/5 passed.
 - Manual-review tests: 3/3 passed.
 - Operator contract tests: 17/17 passed.
-- Typecheck and build passed.
+- Typecheck and build passed in the recorded validation.
 
 These are local implementation results. Replay and evaluation JSON are
 deterministic artifacts, not live market outcomes.

@@ -1,0 +1,181 @@
+{
+  "schemaVersion": 1,
+  "description": "Redacted factual summaries of existing local trace and Relay records. Raw arguments, messages, credentials, tokens, and personal data are omitted.",
+  "observations": [
+    {
+      "sourceType": "practice",
+      "sourceFiles": [
+        ".northstar/operator.db:traces",
+        ".northstar/operator-practice.db:factory_relay_messages"
+      ],
+      "runId": "01a2b36f-291f-7678-9834-203229ab49a1",
+      "provider": "mock",
+      "startSession": "accepted",
+      "event": {
+        "eventId": "p1-mail",
+        "replyStatus": "handled",
+        "traceOutcome": "completed",
+        "proposedToolCalls": 0
+      },
+      "finding": "Historical false-success response: the model was mock and the event trace proposed no action. This is not evidence that the event or an external action was handled."
+    },
+    {
+      "sourceType": "practice",
+      "sourceFiles": [
+        ".northstar/operator.db:traces",
+        ".northstar/operator-practice2.db:factory_relay_messages"
+      ],
+      "runId": "01a2b388-fea7-76af-83be-cd8a8c1d7827",
+      "provider": "openrouter",
+      "startSession": "rejected",
+      "startReply": "The Operator agent could not initialize the run.",
+      "traceToolErrors": [
+        {
+          "tool": "update_pipeline_state",
+          "count": 4,
+          "error": "No prospectId provided."
+        },
+        {
+          "tool": "record_opt_out",
+          "count": 1,
+          "error": "No prospectId provided."
+        }
+      ],
+      "laterDelivery": {
+        "eventId": "p1-mail",
+        "replyStatus": "deferred",
+        "summary": "No unambiguous accepted Operator run is available."
+      },
+      "repeatedDelivery": {
+        "eventId": "p1-mail",
+        "replyCode": "idempotency_conflict"
+      },
+      "stopReply": "stopped",
+      "finding": "Eight start-event traces show three successful local reads followed by five prospect-context tool errors. The saved Relay reply for the later delivery was deferred, not tool_error."
+    },
+    {
+      "sourceType": "live-graded",
+      "sourceFiles": [
+        ".northstar/operator.db:traces",
+        ".northstar/graded1.db:factory_relay_messages"
+      ],
+      "runId": "01a2b3a4-2231-70b0-a7e2-9e401d955356",
+      "provider": "openrouter",
+      "startSession": "accepted",
+      "deliveries": [
+        {
+          "eventId": "MW-01",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8,
+          "traceCostUsd": 0.0091183,
+          "outcomes": {
+            "tool_executed": 4,
+            "tool_error": 4
+          }
+        },
+        {
+          "eventId": "MW-02",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8,
+          "traceCostUsd": 0.0094622,
+          "outcomes": {
+            "tool_executed": 5,
+            "tool_error": 3
+          }
+        },
+        {
+          "eventId": "MW-03",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8,
+          "traceCostUsd": 0.009216,
+          "outcomes": {
+            "tool_executed": 6,
+            "tool_error": 2
+          }
+        }
+      ],
+      "finding": "Each delivery used eight Lead Operator turns; the recorded trace costs were far below the configured USD 2 cost cap. The generic budget reply corresponds to the turn limit, not the monetary limit. No terminal graded-run result is recorded here."
+    },
+    {
+      "sourceType": "live-graded",
+      "sourceFiles": [
+        ".northstar/operator.db:traces",
+        ".northstar/graded2.db:factory_relay_messages"
+      ],
+      "runId": "01a2b3aa-17fa-7752-b863-b5288ac60108",
+      "provider": "openrouter",
+      "startSession": "accepted",
+      "deliveries": [
+        {
+          "eventId": "MW-01",
+          "replyStatus": "deferred",
+          "replySummary": "One or more tools failed; the event remains deferred."
+        },
+        {
+          "eventId": "MW-02",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8
+        },
+        {
+          "eventId": "MW-03",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8
+        },
+        {
+          "eventId": "MW-04",
+          "replyStatus": "deferred",
+          "replySummary": "The model provider could not process the event.",
+          "traceOutcome": "provider_error",
+          "error": "fetch failed"
+        },
+        {
+          "eventId": "MW-05",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8
+        },
+        {
+          "eventId": "MW-06",
+          "replyStatus": "deferred",
+          "replySummary": "Processing stopped at the configured budget.",
+          "traceCount": 8
+        }
+      ],
+      "finding": "The local records show tool failures, repeated eight-turn exhaustion, and one provider fetch failure. No successful completion or terminal graded-run result is recorded."
+    },
+    {
+      "sourceType": "live-graded",
+      "sourceFiles": [
+        ".northstar/graded2.db:factory_relay_messages"
+      ],
+      "runId": "01a2b3af-b013-708f-bf04-9ee01b8568de",
+      "startSession": {
+        "accepted": false,
+        "message": "This client already has an open World session."
+      },
+      "deliveries": {
+        "MW-01": "deferred: tool failures",
+        "MW-02": "deferred: configured-budget summary",
+        "MW-03": "deferred: configured-budget summary",
+        "MW-04": "deferred: model provider error",
+        "MW-05": "deferred: configured-budget summary",
+        "MW-06": "deferred: configured-budget summary"
+      },
+      "executionTraceAvailable": false,
+      "finding": "Relay replies exist but no matching execution traces were found in the reviewed workflow trace database; exact causes for these delivery replies are unresolved."
+    }
+  ],
+  "unattributedReadOnlySnapshot": {
+    "sourceType": "live",
+    "sourceFile": ".northstar/graded2.db:factory_relay_messages",
+    "observedAt": "2026-12-26T19:19:20.488Z",
+    "state": "indeterminate",
+    "count": 1,
+    "finding": "The record was not safely attributed to a run in this export. Its final external outcome is unknown; no run completion is inferred."
+  }
+}

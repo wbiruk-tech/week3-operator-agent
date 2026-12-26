@@ -10,9 +10,11 @@ reported `0/3` and `can_submit: false` information is not verified live evidence
 
 ### Final Run / Market Week Assessment
 
-No verified live Market Week records or prospect outcomes are available. The
-28-day replay and repeated evaluation are deterministic local simulations, not
-SimHours Market Week results.
+Redacted summaries of several live graded attempts exist in
+[`traces/operator-run-observations.json`](../traces/operator-run-observations.json),
+but they show failed/deferred work and do not establish a completed Market Week
+or prospect outcomes. The 28-day replay and repeated evaluation are deterministic
+local simulations, not SimHours Market Week results.
 
 ### Final — Operator Agent Repository Assessment
 
@@ -25,28 +27,30 @@ performance or live SimHours outcomes.
 
 The following commands and reports support the repository assessment only.
 
-## Fresh Verification Evidence
+## Previously recorded verification evidence
 
-Commands executed for the Stage 2 implementation:
+This is the latest validation evidence recorded during the implementation
+session, not a rerun for the current documentation-only update. No build,
+typecheck, tests, service, or database writes were run for this update.
 
-| Command | Actual result |
+| Command / suite | Recorded result |
 |---|---:|
 | `npm.cmd run typecheck` | Passed |
 | `npm.cmd run build` | Passed |
-| `node --test dist/test/evaluation.test.js` | 12 passed, 0 failed |
-| `npm.cmd test` | 110 passed, 0 failed |
-| `node --test dist/test/*.test.js` | 190 passed, 0 failed |
-| Market/replay focused tests | 6 passed, 0 failed |
-| Evaluation focused tests | 12 passed, 0 failed |
-| Operations focused tests | 7 passed, 0 failed |
-| Owner-control focused tests | 5 passed, 0 failed |
-| Manual-review focused tests | 3 passed, 0 failed |
-| Operator contract focused tests | 17 passed, 0 failed |
+| `npm.cmd test` | 112 passed, 0 failed |
+| Focused executor + Operator tests | 38 passed, 0 failed |
+| `node --test dist/test/*.test.js` | 190 passed, 0 failed in an earlier validation; not a current post-change count |
+| Evaluation tests | 12 passed, 0 failed |
+| Market/replay tests | 6 passed, 0 failed |
+| Operations tests | 7 passed, 0 failed |
+| Owner-control tests | 5 passed, 0 failed |
+| Manual-review tests | 3 passed, 0 failed |
+| Operator contract tests | 17 passed, 0 failed |
 
-The configured suite includes the Stage 2 evaluator test and Stage 1 market,
-replay, approval, persistence, recovery, and policy tests. The all-compiled
-command ran every `*.test.js` file under `dist/test`, including runtime and
-Relay tests.
+The focused and category-specific counts are individual historical commands,
+not disjoint partitions that should be summed. The all-compiled count predates
+later test changes. These are local implementation results; replay and
+evaluation JSON are deterministic artifacts, not live market outcomes.
 
 ## Stage 2 Repeated Evaluation
 
@@ -163,10 +167,11 @@ customer outcomes. There is no automated campaign-outcome learning loop.
 
 ## Integration Status
 
-- **OpenRouter:** the runtime accepts `OPERATOR_MODE=openrouter` and includes an
-  HTTP/OpenAI-compatible adapter, but live structured-tool execution and provider
-  billing remain unverified. Stage 1–Stage 6 evaluations use mock providers and
-  do not make provider requests.
+- **OpenRouter:** the runtime accepts `OPERATOR_MODE=openrouter`; practice and
+  graded records show actual provider traces, proposed tools, tool failures,
+  and a `fetch failed` provider error. Those attempts did not establish reliable
+  end-to-end event handling or account billing. Stage 1–Stage 6 evaluations use
+  mock providers and do not make provider requests.
 - **Factory delivery:** `src/integrations/factory_delivery.ts` and the sandbox
   transport provide local, idempotent recovery behavior.
   `test/workflow.test.ts` contains `delivery reconcile: queries back via
@@ -178,9 +183,35 @@ customer outcomes. There is no automated campaign-outcome learning loop.
   Friday contract has not been integrated or checked.
 - **Relay and manual review:** local Relay persistence/worker tests and the local
   manual-review intake tests pass. Live Relay compatibility, live manual-review
-  submission/status, and live SimHours health/contract verification remain
-  unresolved. The latest local Operator `describe` response is tested, but this
+  submission/status, and current SimHours health/contract compatibility remain
+  unresolved. The last supplied portal result had `describe` output-schema
+  failures and start/deliver/stop tool errors; no later live contract check is
+  evidenced. The latest local Operator `describe` response is tested, but this
   is not evidence that the live health service accepts the complete MCP envelope.
+
+## Observed practice and graded-run evidence
+
+Read-only local records show actual practice and graded attempts with the
+OpenRouter provider. Practice run `01a2b36f` returned `handled` for `p1-mail`
+with no proposed tool call under the then-current mock behavior. Practice run
+`01a2b388` was rejected at start after five `No prospectId provided.` tool
+errors; its later delivery reply was `deferred`. Graded run `01a2b3a4` hit the
+eight-turn Lead limit for three deliveries, despite trace-reported cost far
+below the configured cost cap. Graded run `01a2b3aa` additionally recorded
+tool failures and a provider `fetch failed`. Graded run `01a2b3af` was rejected
+at start because a World session was already open; delivery traces were not
+available. A separate Relay record remains unattributed and indeterminate.
+
+The recorded eight-turn events predate the later Lead Operator configuration
+increase from 8 to 10 turns. No live record validates the updated limit.
+
+See the redacted [practice and graded-run extract](../traces/operator-run-observations.json)
+and [replay policy examples](../traces/stage1-replay-policy-examples.json).
+The reviewed records do not establish a successful live World action, a
+completed graded run, or the current state of any run. The portal contract
+check reported `describe` output-schema failures, `start_session`, `deliver`,
+and `stop` errors, with `status` passing; local fixes were made, but no later
+live contract check is evidenced.
 
 ## Overall Status
 

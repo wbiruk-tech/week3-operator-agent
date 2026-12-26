@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "sourceType": "replay",
+  "sourceFile": "market/results/stage1-replay.jsonl",
+  "description": "Small redacted extracts from existing deterministic replay traces; no event IDs, prospect IDs, prompts, or message content.",
+  "records": [
+    {
+      "sourceLine": 76,
+      "agentId": "lead-operator",
+      "trigger": "new_prospect",
+      "toolName": "update_pipeline_state",
+      "policyTier": "act",
+      "outcome": "tool_executed",
+      "toolSucceeded": true
+    },
+    {
+      "sourceLine": 78,
+      "agentId": "outreach",
+      "trigger": "followup_due",
+      "toolName": "send_sandbox_message",
+      "policyTier": "wait_for_owner",
+      "outcome": "awaiting_approval",
+      "approvalDecision": null
+    },
+    {
+      "sourceLine": 79,
+      "agentId": "outreach",
+      "trigger": "followup_due:resume",
+      "toolName": "send_sandbox_message",
+      "policyTier": "wait_for_owner",
+      "outcome": "approval_granted",
+      "approvalDecision": true,
+      "toolSucceeded": true
+    },
+    {
+      "sourceLine": 116,
+      "agentId": "conversation",
+      "trigger": "prospect_reply_received",
+      "toolName": "record_opt_out",
+      "policyTier": "act_and_notify",
+      "outcome": "tool_executed",
+      "toolSucceeded": true
+    },
+    {
+      "sourceLine": 120,
+      "agentId": "outreach",
+      "trigger": "followup_due",
+      "toolName": "send_sandbox_message",
+      "policyTier": "never",
+      "outcome": "blocked_by_policy",
+      "approvalDecision": null,
+      "toolSucceeded": null
+    }
+  ]
+}

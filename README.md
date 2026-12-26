@@ -1,10 +1,11 @@
 # Northstar Operator Agent - TRP2 Week 3
 
-Northstar is a local, registry-driven Operator Agent implementation for a fictional
+Northstar is a registry-driven Operator Agent implementation for a fictional
 business. It includes a Lead Operator, registered specialist agents, policy and
 approval components, a durable event queue, SQLite persistence, and local sandbox
-integrations. The supported runtime is a deterministic mock/demo mode; this is not
-a live autonomous sales or delivery service.
+integrations. The runtime supports deterministic mock and OpenRouter modes.
+Observed practice/graded records contain provider and live Relay activity, but
+only failures/deferred work; this is not verified autonomous sales or delivery.
 
 ## Current implementation
 
@@ -54,6 +55,10 @@ events early.
 The mock provider returns a fixed, clearly labelled demo response. It does not
 propose tool calls, contact prospects, send messages, submit orders, call SimHours,
 or contact an external model provider. Sandbox integrations are local-only.
+OpenRouter mode makes external model-provider requests. When paired with live
+Relay/World configuration, the runtime is not sandbox-only; external actions may
+be possible. The reviewed run records do not establish a successful live World
+action. No run or external action was started for the current documentation update.
 
 After building, start the CLI with `npm.cmd start`. It supports:
 
@@ -145,11 +150,10 @@ These controls have important scope limits:
   verification checks that referenced files are readable; it does not establish
   that their contents substantiate a claim.
 
-An OpenRouter HTTP adapter exists, but the current supported local runtime is
-mock-only for normal Stage 1–6 validation. The project has not established
-reliable structured-tool execution through OpenRouter and no live World MCP or
-SimHours execution is claimed. World MCP discovery/tool policy logic exists,
-but the provider mode is not presented as verified live integration evidence.
+An OpenRouter HTTP adapter exists and was used in recorded practice/graded
+attempts. The traces include proposed tools and errors, but do not establish
+reliable end-to-end structured-tool execution, provider billing, or a successful
+World MCP action. Stage 1–6 validations use deterministic mock providers.
 
 ## Build, checks, and evidence verification
 
@@ -174,10 +178,11 @@ npm.cmd start
 runtime, Stage 3 operations, Stage 4 owner-control, and Stage 5 manual-review
 tests. It includes `test/evaluation.test.ts` and `test/market.test.ts`.
 
-Current audited local evidence:
+Latest previously recorded local evidence (not rerun for this documentation update):
 
-- Configured suite: 110/110 passed.
-- All compiled tests: 190/190 passed.
+- Configured suite (`npm.cmd test`): 112/112 passed.
+- Focused executor + Operator tests: 38/38 passed.
+- All compiled tests: 190/190 passed in an earlier validation; not a current post-change count.
 - Focused market: 6/6 passed.
 - Focused evaluation: 12/12 passed.
 - Focused operations: 7/7 passed.
@@ -186,8 +191,9 @@ Current audited local evidence:
 - Operator contract: 17/17 passed.
 - Typecheck and build passed.
 
-These totals prove local implementation behavior only. They do not prove live
-market, Relay, Factory, manual-review, provider-billing, or customer outcomes.
+These are historical local results only. They do not prove live market, Relay,
+Factory, manual-review, provider-billing, or customer outcomes. No build,
+typecheck, or test was run for the current documentation-only update.
 To run all compiled tests, including tests outside the configured suite, after
 building:
 
@@ -295,9 +301,11 @@ reported `0/3` and `can_submit: false` information is not verified live evidence
 
 ### Final Run / Market Week Assessment
 
-No verified live Market Week records or prospect outcomes are available. The
-30-prospect replay and repeated evaluation results are deterministic local
-simulations and do not constitute SimHours Market Week results.
+Read-only summaries of live graded attempts are available in
+[`traces/operator-run-observations.json`](./traces/operator-run-observations.json),
+but they show failures/deferred work, not a verified completed Market Week or
+prospect outcomes. The 30-prospect replay and repeated evaluation results are
+deterministic local simulations and do not constitute SimHours Market Week results.
 
 ### Final — Operator Agent Repository Assessment
 
@@ -321,6 +329,9 @@ evidence. Repository test results do not prove live Market Week performance.
 - [Final validation report](./FINAL_VALIDATION_REPORT.md)
 - [Owner controls](./docs/OWNER_CONTROL.md)
 - [Product delivery](./docs/PRODUCT_DELIVERY.md)
+- [Sanitized replay policy traces](./traces/stage1-replay-policy-examples.json)
+- [Sanitized practice/graded observations](./traces/operator-run-observations.json)
+- [Memory evidence status](./memory/README.md)
 
 ## Original and reused code
 

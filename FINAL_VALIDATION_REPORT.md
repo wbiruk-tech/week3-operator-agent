@@ -10,9 +10,11 @@ reported `0/3` and `can_submit: false` information is not verified live evidence
 
 ### Final Run / Market Week Assessment
 
-No verified live Market Week records or prospect outcomes are available. The
-30-prospect replay and repeated evaluation results are deterministic local
-simulations, not SimHours Market Week results.
+Read-only summaries of several live graded attempts are now available in
+[`traces/operator-run-observations.json`](./traces/operator-run-observations.json).
+They show failures/deferred work and do not establish a completed Market Week
+or prospect outcomes. The 30-prospect replay and repeated evaluation results
+are deterministic local simulations, not SimHours Market Week results.
 
 ### Final — Operator Agent Repository Assessment
 
@@ -22,22 +24,25 @@ test results do not prove live Market Week performance.
 
 ## Overall assessment
 
-The five implemented stages are internally consistent for deterministic local
-operation. The project passes fresh build, configured-suite, compiled-suite,
-focused-stage, and local-demonstration checks.
+The five implemented stages have recorded passing deterministic local checks.
+The latest implementation-session configured suite was 112/112; focused
+executor/Operator tests were 38/38. Older all-compiled results are historical.
+No build or tests were rerun for this documentation-only update.
 
-The overall assignment is **not fully compliant** because external SimHours,
-Factory, Friday, and live provider verification remains unavailable or
+The overall assignment is **not fully compliant**. Provider and Relay activity
+occurred, but observed attempts failed or were deferred. Successful SimHours,
+Factory, Friday, live provider work, and graded outcomes remain unavailable or
 unverified. The project does not claim external integration success.
 
-## Fresh validation commands
+## Previously recorded validation commands
 
 | Command | Result |
 |---|---|
 | `npm.cmd run typecheck` | Passed |
 | `npm.cmd run build` | Passed |
-| `npm.cmd test` | Passed: 110/110 |
-| `node --test dist/test/*.test.js` | Passed: 190/190 |
+| `npm.cmd test` | Passed: 112/112 in latest recorded implementation validation |
+| Focused executor + Operator tests | Passed: 38/38 |
+| `node --test dist/test/*.test.js` | Passed: 190/190 in an earlier validation; not a current post-change count |
 | Market/replay focused tests | Passed: 6/6 |
 | Evaluation focused tests | Passed: 12/12 |
 | Operations focused tests | Passed: 7/7 |
@@ -77,8 +82,8 @@ Status meanings follow the Stage 6 request:
 | W3-CORE-15: outcome learning | PARTIALLY VERIFIED | Forecast scoring and owner-edit memory exist in `src/agents/workflow.ts`; separate automated outcome collection and behavior update are limited. |
 | W3-CORE-16: kill switch | PARTIALLY VERIFIED | Pause/restart/resume and outbound suppression pass locally. No measured live stop-within-seconds benchmark or live multi-system coverage exists. |
 | W3-DOC-01: required documentation | PARTIALLY VERIFIED | Required documentation files exist, but fresh page-format verification was not completed in this run and external product evidence remains disclosed as unverified. |
-| W3-FRI-01: Friday contract and practice market | BLOCKED | `src/integrations/simhours_adapter.ts` is an explicit refusal stub. No released contract, endpoint, credentials, health/contract checks, or practice evidence exists in the supplied project. |
-| W3-FRI-02: graded Friday market | BLOCKED | Requires successful practice and explicit owner approval. Neither live prerequisite is evidenced. |
+| W3-FRI-01: Friday contract and practice market | BLOCKED | `src/integrations/simhours_adapter.ts` is an explicit refusal stub. An existing `operator@1.0.0` endpoint and user-reported portal check had describe schema failures, start/deliver/stop errors, and status pass; local fixes were made, but no later live check or successful practice is evidenced. |
+| W3-FRI-02: graded Friday market | BLOCKED | Redacted records show several graded attempts, all failed/deferred, without a verified completed outcome. Terminal status is unknown for the observed runs and one Relay record remains unattributed/indeterminate. |
 
 ## Stage 1–5 integration findings
 
@@ -189,7 +194,8 @@ Missing evidence:
 - Error codes and retry rules.
 - Idempotency headers or keys.
 - Callback/polling behavior.
-- Live practice or graded-run authorization.
+- Successful practice or completed graded-run result.
+- Verified authorization for any further live run.
 
 No live contract claim is safe from the current evidence.
 
@@ -207,6 +213,8 @@ No live contract claim is safe from the current evidence.
 
 - Natural-language owner instructions are scheduled and replayed but not fully
   semantically verified.
+- The observed eight-turn failures predate the later Lead Operator increase to
+  ten turns; no live run verifies that updated cap.
 - The Stage 2 runner does not actively cancel hanging scenarios.
 - Calendar conflict protection covers exact instant collisions only.
 - Programmatic runtimes require explicit scheduler startup.
@@ -217,7 +225,10 @@ No live contract claim is safe from the current evidence.
 - Product 1 live delivery is unverified.
 - Product 2 live manual review is unverified.
 - Friday/SimHours/Fully authoritative Factory contracts are unavailable.
-- Live Relay and live SimHours health/contract verification remain unresolved.
+- Live Relay inbox messages/replies and provider calls were observed, but
+  compatibility and successful action remain unresolved. The reported
+  SimHours health/contract failures have not been followed by a verified live
+  retest.
 - The local Operator `describe` contract identity was updated and tested, but
   this does not prove acceptance of the complete live MCP/Relay reply envelope.
 - The live kill-switch stop latency was not measured end-to-end.
@@ -234,6 +245,8 @@ The submission may safely claim:
 - Product 1 remains a development candidate.
 - Product 2 remains a local sandbox/manual-review workflow.
 - External integrations are unverified.
+- OpenRouter and Relay attempts occurred, but no successful external action or
+  completed graded outcome is verified.
 
 The submission must not claim:
 
@@ -247,7 +260,13 @@ The submission must not claim:
 
 ## Safety confirmation
 
-- No live Relay, Factory, OpenRouter, SimHours, or external service was contacted.
+- No live Relay, Factory, OpenRouter, SimHours, or other external service was
+  contacted during the Stage 6 validation or this documentation-only update.
+  Earlier practice/graded records document OpenRouter and Relay activity and
+  are summarized in `traces/operator-run-observations.json`.
+- No source code was changed, no build/test was run, no database was written,
+  and no run was started, stopped, or otherwise operated during this
+  documentation-only update.
 - No Northstar live process or practice/graded scenario was started.
 - No `.env` or `.env.example` file was modified.
 - No existing data or backup was deleted.

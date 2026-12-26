@@ -66,7 +66,7 @@ that a live service worked.
 
 | Claim | Status | Evidence | Limitation |
 |---|---|---|---|
-| Trace writing redacts secrets and summaries separate cost sources. | **Supported** | `src/observability/tracer.ts`; `src/persistence/database.ts`; `test/executor.test.ts` — `observability: JsonlTraceWriter redacts secrets and summarizeTraces separates cost sources` | There is no committed real execution trace or cost-results dataset. Mock cost is `zero_mock`, not measured live spend. |
+| Trace writing redacts secrets and summaries separate cost sources. | **Supported** | `src/observability/tracer.ts`; `src/persistence/database.ts`; `test/executor.test.ts` — `observability: JsonlTraceWriter redacts secrets and summarizeTraces separates cost sources`; redacted extracts in `traces/` | Sanitized practice/graded summaries are committed, but not the raw complete execution traces or billing records. Trace-reported costs are not account billing. |
 | Per-prospect, per-agent, and per-day cost summaries are available. | **Supported** | `src/observability/tracer.ts`; `src/persistence/database.ts` | The primitives exist, but no backing live provider dataset or verified cost figures are committed. |
 
 ## 9. Product claims
@@ -75,7 +75,7 @@ that a live service worked.
 |---|---|---|---|
 | Halden Trail is registered honestly as a development candidate with fictional sandbox pricing. | **Supported** | `registries/products/halden-trail-delivery-harness.json`; `docs/OFFER.md`; `test/registries.test.ts` — `registries: Product 1 (Halden Trail) stays honest about development_candidate status and unverified claims` | Registry and test status do not prove a working production service or live Factory delivery. |
 | Spec & Architecture Readiness Review is a sandbox product with an unverified manual-review channel. | **Supported** | `registries/products/spec-architecture-readiness-review.json`; `docs/OFFER.md`; `test/registries.test.ts` — `registries: Product 2 loads through the exact same agents as Product 1 (data-only extensibility)` | It has no real client deliveries, turnaround benchmarks, or verified operational intake. |
-| Halden Trail's live production or Friday delivery capability is available. | **Unverified** | `registries/products/halden-trail-delivery-harness.json`, including `HT-C04` and `deliveryChannel.verified: false`; `src/integrations/simhours_adapter.ts`; `test/workflow.test.ts` — `simhours stub: refuses every unverified Friday contract call with UnverifiedContractError` | No live MCP/Factory endpoint, Friday contract, or live SimHours evidence exists. |
+| Halden Trail's live production or Friday delivery capability is available. | **Unverified** | `registries/products/halden-trail-delivery-harness.json`, including `HT-C04` and `deliveryChannel.verified: false`; `src/integrations/simhours_adapter.ts`; `test/workflow.test.ts` — `simhours stub: refuses every unverified Friday contract call with UnverifiedContractError`; [portal/run observations](../traces/operator-run-observations.json) | A SimHours endpoint and failed/deferred runs existed, but no verified live Factory/Friday delivery, successful practice, or completed graded outcome is evidenced. |
 | Product 2 guarantees quality or delivery velocity. | **Unverified** | `registries/products/spec-architecture-readiness-review.json`, claim `SAR-C02` | The registry marks the claim unverified and provides no customer study or testimonial. |
 
 ## 10. Market, evaluation, and live integrations
@@ -85,17 +85,18 @@ that a live service worked.
 | A local sandbox market with 30+ prospects and six behaviors exists. | **Implemented and locally tested** | `market/prospects.json`; `src/market/replay.ts`; `test/market.test.ts`; `market/results/stage1-replay.jsonl`. | Fictional data and deterministic mock behavior only; not customer evidence. |
 | A deterministic four-week replay with an owner script exists. | **Implemented and locally tested** | `market/owner-script.json`; `scripts/run_market_replay.ts`; `test/market.test.ts`; Stage 1 replay results. | Four dated priorities are scheduled and recorded, but the mock provider does not interpret their natural-language meaning. |
 | Repeated `pass^k` evaluation and report comparison exist. | **Implemented and locally tested; fix comparison partial** | `src/evaluation/`; `scripts/run_evaluation.ts`; `scripts/compare_evaluations.ts`; `test/evaluation.test.ts`; `evals/results/`. | Local mock/sandbox only. A same-code comparison demonstrates the comparator, not an improvement from a code fix or real-LLM quality. |
-| OpenRouter provides live structured tool execution. | **Unverified** | `src/index.ts`; `src/executor/provider.ts`; `test/executor.test.ts` — OpenRouter payload/tool-call parsing and missing-key tests | The runtime accepts the openrouter mode, but local tests do not establish live provider structured-tool execution or live billing. |
-| Friday SimHours integration is implemented and verified. | **Unverified** | `src/integrations/simhours_adapter.ts`; `test/workflow.test.ts` — `simhours stub: refuses every unverified Friday contract call with UnverifiedContractError` | The released Friday contract has not been inspected or integrated. No endpoint, live check, practice, or graded evidence is claimed. |
+| OpenRouter reliably completes live structured-tool work. | **Unverified** | `src/index.ts`; `src/executor/provider.ts`; `test/executor.test.ts`; [sanitized practice/graded traces](../traces/operator-run-observations.json) | Live provider calls and tool proposals were observed, but attempts included tool failures, turn-limit deferrals, and `fetch failed`; successful end-to-end work and account billing are not established. |
+| Friday SimHours integration is implemented and verified. | **Unverified** | `src/integrations/simhours_adapter.ts`; `test/workflow.test.ts` — `simhours stub: refuses every unverified Friday contract call with UnverifiedContractError`; [portal/run observations](../traces/operator-run-observations.json) | The endpoint was used and live check/graded attempts are reported, but the released Friday contract is not integrated and no successful practice or completed graded result is evidenced. |
 
 ## Overall limitation
 
-Northstar has substantial local implementation and deterministic test coverage, but
-this register does not establish that it is a fully implemented or fully completed
-Week 3 submission. Live LLM tool execution, live external delivery, semantic
-understanding of all owner-priority instructions, real-world evaluation results,
-automated outcome learning, and live Friday integration remain unverified or
-missing.
+Northstar has substantial local implementation and deterministic test coverage,
+but this register does not establish that it is a fully implemented or fully
+completed Week 3 submission. Live provider calls and Relay/SimHours messages
+occurred, but observed attempts failed or were deferred; successful external
+delivery, semantic understanding of all owner-priority instructions, real-world
+evaluation results, automated outcome learning, and live Friday contract
+compatibility remain unverified or missing.
 
 ## Three assessment evidence categories
 
@@ -107,9 +108,11 @@ or player-agent performance evidence is available. Historical `0/3` and
 
 ### Final Run / Market Week Assessment
 
-No verified live Market Week records or prospect outcomes are available.
-Local replay and evaluation outputs are deterministic simulations, not SimHours
-Market Week results.
+Read-only summaries of several live graded attempts exist in
+[`traces/operator-run-observations.json`](../traces/operator-run-observations.json),
+but they show failures/deferred work and do not establish a completed Market
+Week or prospect outcomes. Local replay and evaluation outputs are deterministic
+simulations, not SimHours Market Week results.
 
 ### Final — Operator Agent Repository Assessment
 
@@ -119,19 +122,23 @@ test results do not prove live Market Week performance.
 
 ## Known limitations and unverified claims
 
-- **Live Relay compatibility is unverified.** Local Relay worker/client tests use
-  synthetic sessions and fixtures; they do not prove compatibility with the live
-  SimHours Relay contract or inbox envelope.
+- **Live Relay compatibility is unverified.** A live Relay connection and
+  durable inbox/reply records were observed, but contract check failures were
+  reported. Local Relay worker/client tests use synthetic sessions and do not
+  prove full contract or envelope compatibility.
 - **Live Factory transactions are unverified.** `submit_order` and `order_status`
   behavior is implemented for a sandbox transport and local idempotency ledger.
 - **Live manual-review transactions are unverified.** Product 2's intake/status
   lifecycle is deterministic local SQLite/mock behavior.
 - **Live SimHours contract compatibility is unverified.** The Friday adapter
-  refuses unverified methods, and live health/contract verification remains unresolved.
+  refuses unverified methods. The user-reported portal check had `describe`
+  output-schema failures, `start_session`/`deliver`/`stop` errors, and `status`
+  pass; no later live contract check is evidenced.
 - **Real customer outcomes are not demonstrated.** Prospects and replay data are
   fictional.
 - **Real provider billing is not demonstrated.** Measured, estimated, zero-mock,
-  and unknown cost fields are separate; absent external billing remains unavailable.
+  and unknown cost fields are separate; trace-reported cost values are not
+  provider-account billing.
 - **The 28-day replay is a deterministic simulation.** It does not represent real
   market traffic or real customer behavior.
 - **Evaluation results are local/mock evidence.** They verify implemented behavior
@@ -145,5 +152,25 @@ test results do not prove live Market Week performance.
 - **Committed context and memory artifacts are limited.** Per-agent context
   recipes and assembly logic are implemented and tested, but no committed
   per-agent actual assembled-context trace is currently available.
-  `memory/weekly/` contains no genuine committed snapshot; the source implements
-  snapshot export, but no runtime snapshot file is present as evidence.
+  [`memory/README.md`](../memory/README.md) discloses why no weekly memory
+  snapshot is exported; the source implements snapshot export, but no
+  provenance-verified runtime snapshot is evidence here.
+
+## Owner trust note and remaining gaps
+
+Trust the local architecture and deterministic behavior only to the extent
+shown by the source and previously recorded test results in
+[`docs/RESULTS.md`](./RESULTS.md). Do not trust an `accepted` or `handled`
+response as proof of a real external action: the historical practice record
+contains a false `handled` response with no proposed tool call. Do not assume a
+graded attempt completed; terminal run status is not recorded for the observed
+attempts, and one Relay record remains indeterminate.
+
+Still missing or unverified: official assignment PDF/Word rubric; successful
+live practice and graded outcomes; complete raw and attributable live trace
+bundle; current SimHours contract pass; live World/Factory/manual-review
+success; live validation of the later Lead 10-turn limit; provider billing;
+actual per-agent assembled-context traces;
+provenance-verified memory snapshot; separate `person`/`system` scopes;
+automated outcome-learning loop; full semantic owner-instruction compliance;
+measured live stop latency; and runner cancellation of a hanging scenario.
